@@ -255,6 +255,74 @@ npm_db
 		else console.log(rev);
 	});
 
+function formatBytes(bytes: number): string {
+	const units = ['B', 'KiB', 'MiB', 'GiB'];
+	let unit = 0;
+	for (; bytes >= 1024 && unit < units.length - 1; unit++) bytes /= 1024;
+	return `${unit ? bytes.toFixed(1) : bytes} ${units[unit]}`;
+}
+
+const npm_cache = cli.command('cache').description('Manage cached npm API data');
+
+npm_cache
+	.command('status')
+	.description('Show download cache status')
+	.action(async () => {
+		const entries = await api.listCachedDownloads();
+
+		if (!entries.length) {
+			console.log('No cached downloads.');
+			return;
+		}
+
+		const size = entries.reduce((total, entry) => total + entry.size, 0);
+		console.log(
+			num(entries.length),
+			entries.length == 1 ? 'package' : 'packages',
+			'cached using',
+			styleText('blueBright', formatBytes(size)),
+			'in',
+			api.downloadsCacheDir
+		);
+	});
+
+npm_cache
+	.command('list')
+	.alias('ls')
+	.description('List packages with cached downloads')
+	.action(async () => {
+		const entries = await api.listCachedDownloads();
+
+		if (!entries.length) {
+			console.log('No cached downloads.');
+			return;
+		}
+
+		io.table(
+			[
+				{ name: 'Package', text: entry => entry.package },
+				{ name: 'Since', text: entry => entry.start ?? '-', grow: 0 },
+				{ name: 'Through', text: entry => entry.end, grow: 0 },
+				{ name: 'Size', text: entry => formatBytes(entry.size), padStart: true, grow: 0 },
+			],
+			{ formatHead: text => styleText('bold', text) },
+			entries.sort((a, b) => a.package.localeCompare(b.package))
+		);
+	});
+
+npm_cache
+	.command('clean')
+	.description('Remove cached downloads')
+	.argument('[packages...]', 'Only remove these packages')
+	.action(async packages => {
+		const removed = await api.removeCachedDownloads(packages);
+
+		const missing = packages.filter(name => !removed.includes(name));
+		if (missing.length) io.warn('No cached downloads for', missing.join(', '));
+
+		console.log('Removed cached downloads for', num(removed.length), removed.length == 1 ? 'package.' : 'packages.');
+	});
+
 const punctuationRegex = /[-_.]+/g;
 const normalize = (value: string) => value.toLowerCase().replaceAll(punctuationRegex, '');
 
