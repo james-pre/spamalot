@@ -1,14 +1,9 @@
 // Utility types and functions for interacting with the npm API.
 
+import { cacheDir } from '@spamalot/core/node/cache';
 import { debug } from 'ioium/node';
-
-const [today] = new Date().toISOString().split('T');
-
-const dayBefore = (date: string) => {
-	const [year, month, day] = date.split('-').map(Number);
-	const [dayBefore] = new Date(year, month - 1, day - 1).toISOString().split('T');
-	return dayBefore;
-};
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -63,9 +58,27 @@ export async function apiRequest<T>(method: RequestMethod, href: string, options
 	}
 }
 
-function downloadsWeightedAverage(info: PackageDownloadInfo, span: number, window: number, weight: number): number {
-	const latest = info.downloads.at(-1);
-	const latestIsZero = latest?.day == today && latest?.downloads == 0;
+const firstDay = Temporal.PlainDate.from('2015-01-10');
+
+const today = Temporal.Now.plainDateISO('UTC');
+
+/** Counts for days on or after this may not be published yet, so they are never cached. */
+const cacheCutoff = today.subtract({ days: 3 });
+
+/** Single package queries are silently truncated beyond about 18 months. */
+const maxSingleRangeDays = 540;
+
+const maxBulkRangeDays = 365;
+
+export interface DailyDownloads {
+	/** ISO date in UTC */
+	day: string;
+	downloads: number;
+}
+
+function downloadsWeightedAverage(downloads: DailyDownloads[], span: number, window: number, weight: number): number {
+	const latest = downloads.at(-1);
+	const latestIsZero = latest?.day == today.toString() && latest?.downloads == 0;
 
 	let weightedSum = 0,
 		totalWeight = 0;
@@ -74,7 +87,7 @@ function downloadsWeightedAverage(info: PackageDownloadInfo, span: number, windo
 			days = 0;
 		for (let day = 1 + block * span; day <= (block + 1) * span; day++) {
 			// if latest day is zero then stats probably haven't been loaded yet
-			const entry = info.downloads.at(-(day + +latestIsZero));
+			const entry = downloads.at(-(day + +latestIsZero));
 			if (!entry) break;
 			sum += entry.downloads;
 			days++;
@@ -82,9 +95,9 @@ function downloadsWeightedAverage(info: PackageDownloadInfo, span: number, windo
 
 		if (!days) break;
 
-		const w = Math.pow(weight, block);
-		weightedSum += (days < span ? (sum * span) / days : sum) * w;
-		totalWeight += w;
+		const blockWeight = Math.pow(weight, block);
+		weightedSum += (days < span ? (sum * span) / days : sum) * blockWeight;
+		totalWeight += blockWeight;
 	}
 
 	return Math.round(totalWeight ? weightedSum / totalWeight : 0);
@@ -99,56 +112,145 @@ export interface PackageDownloadRates {
 	month: number;
 }
 
-function computeDownloadRates(info: PackageDownloadInfo): PackageDownloadRates {
+function computeDownloadRates(downloads: DailyDownloads[]): PackageDownloadRates {
 	return {
-		day: downloadsWeightedAverage(info, 1, 7, 0.5),
-		week: downloadsWeightedAverage(info, 7, 4, 0.5),
-		month: downloadsWeightedAverage(info, 30, 3, 0.5),
+		day: downloadsWeightedAverage(downloads, 1, 7, 0.5),
+		week: downloadsWeightedAverage(downloads, 7, 4, 0.5),
+		month: downloadsWeightedAverage(downloads, 30, 3, 0.5),
 	};
 }
 
-export interface PackageDownloadInfo {
-	// from API
+interface DownloadsRange {
 	package: string;
 	start: string;
 	end: string;
-	downloads: {
-		day: string;
-		downloads: number;
-	}[];
-	// computed
+	downloads: DailyDownloads[];
+}
+
+export interface PackageDownloadInfo extends DownloadsRange {
 	total: number;
 	/** Weighted average download rates */
 	rates: PackageDownloadRates;
 }
 
-export async function getPackageDownloads(packageName: string, onWarning?: (message: string) => void): Promise<PackageDownloadInfo> {
-	const downloadsBefore = (day: string) =>
-		apiRequest<PackageDownloadInfo>('GET', `/downloads/range/2015-01-10:${day}/${packageName}`, { onWarning });
+interface DownloadsCache {
+	/** The last day covered by the cache */
+	end: string;
+	/** Starts at the first day with downloads */
+	downloads: DailyDownloads[];
+}
 
-	const results = await downloadsBefore(today);
-	results.total = 0;
+const downloadsCacheDir = join(cacheDir, 'npm', 'downloads');
 
-	for (const dl of results.downloads) {
-		results.total += dl.downloads;
+async function readDownloadsCache(packageName: string): Promise<DownloadsCache | undefined> {
+	try {
+		return JSON.parse(await readFile(join(downloadsCacheDir, packageName + '.json'), 'utf8'));
+	} catch {
+		return;
+	}
+}
+
+async function writeDownloadsCache(packageName: string, downloads: DailyDownloads[]): Promise<void> {
+	const published = downloads.filter(entry => entry.day < cacheCutoff.toString());
+	const firstUsed = published.findIndex(entry => entry.downloads);
+
+	const cache: DownloadsCache = {
+		end: cacheCutoff.subtract({ days: 1 }).toString(),
+		downloads: firstUsed == -1 ? [] : published.slice(firstUsed),
+	};
+
+	const path = join(downloadsCacheDir, packageName + '.json');
+	await mkdir(dirname(path), { recursive: true });
+	await writeFile(path, JSON.stringify(cache));
+}
+
+/** Resolves to `null` for packages that don't exist. */
+type RangeFetcher = (
+	start: Temporal.PlainDate,
+	end: Temporal.PlainDate,
+	packageNames: string[]
+) => Promise<Record<string, DownloadsRange | null>>;
+
+interface PendingDownloads {
+	cache?: DownloadsCache;
+	/** The first day not covered by the cache */
+	start: Temporal.PlainDate;
+	fetched: DailyDownloads[];
+}
+
+/** Fetches the days missing from each package's cache, walking backwards from today. */
+async function collectDownloads(
+	packageNames: string[],
+	maxRangeDays: number,
+	fetchRange: RangeFetcher
+): Promise<Record<string, PackageDownloadInfo>> {
+	const packages = new Map<string, PendingDownloads>();
+
+	for (const [i, cache] of (await Promise.all(packageNames.map(readDownloadsCache))).entries()) {
+		const start = cache ? Temporal.PlainDate.from(cache.end).add({ days: 1 }) : firstDay;
+		packages.set(packageNames[i], { cache, start, fetched: [] });
 	}
 
-	while (results.start != '2015-01-10') {
-		const { downloads, start } = await downloadsBefore(dayBefore(results.start));
-		if (downloads.every(d => !d.downloads)) break;
-		results.start = start;
-		for (const dl of downloads) {
-			results.downloads.push(dl);
-			results.total += dl.downloads;
+	const pending = new Map(packages);
+
+	for (let end = today; pending.size;) {
+		const earliestStart = Array.from(pending.values(), pkg => pkg.start).sort(Temporal.PlainDate.compare)[0];
+		const oldestAllowed = end.subtract({ days: maxRangeDays - 1 });
+		const start = Temporal.PlainDate.compare(oldestAllowed, earliestStart) > 0 ? oldestAllowed : earliestStart;
+
+		const results = await fetchRange(start, end, Array.from(pending.keys()));
+
+		for (const [name, pkg] of pending) {
+			const result = results[name];
+			if (!result) {
+				pending.delete(name);
+				packages.delete(name);
+				continue;
+			}
+
+			const missing = result.downloads.filter(entry => entry.day >= pkg.start.toString());
+
+			// An empty chunk before any cached history means the package didn't exist yet
+			if (!pkg.cache && pkg.fetched.length && missing.every(entry => !entry.downloads)) {
+				pending.delete(name);
+				continue;
+			}
+
+			pkg.fetched.push(...missing);
+			if (Temporal.PlainDate.compare(start, pkg.start) <= 0) pending.delete(name);
 		}
+
+		end = start.subtract({ days: 1 });
 	}
 
-	results.downloads.sort((a, b) => a.day.localeCompare(b.day));
-	results.start = results.downloads.find(d => d.downloads != 0)!.day;
+	const infos: Record<string, PackageDownloadInfo> = {};
 
-	results.rates = computeDownloadRates(results);
+	await Promise.all(
+		Array.from(packages, async ([name, { cache, fetched }]) => {
+			const downloads = [...(cache?.downloads ?? []), ...fetched].sort((a, b) => a.day.localeCompare(b.day));
 
-	return results;
+			await writeDownloadsCache(name, downloads);
+
+			infos[name] = {
+				package: name,
+				start: downloads.find(entry => entry.downloads)?.day ?? today.toString(),
+				end: today.toString(),
+				downloads,
+				total: downloads.reduce((total, entry) => total + entry.downloads, 0),
+				rates: computeDownloadRates(downloads),
+			};
+		})
+	);
+
+	return infos;
+}
+
+export async function getPackageDownloads(packageName: string, onWarning?: (message: string) => void): Promise<PackageDownloadInfo> {
+	const packages = await collectDownloads([packageName], maxSingleRangeDays, async (start, end) => ({
+		[packageName]: await apiRequest<DownloadsRange>('GET', `/downloads/range/${start}:${end}/${packageName}`, { onWarning }),
+	}));
+
+	return packages[packageName];
 }
 
 export interface BulkPackageDownloadInfo {
@@ -164,76 +266,19 @@ export async function getPackageDownloadsBulk(
 	const badNames = packageNames.filter(n => scopedPackageName.test(n));
 	if (badNames.length) throw new Error('Bulk download count queries are not supported for scoped packages: ' + badNames.join(', '));
 
-	const remainingNames = new Set(packageNames);
-
-	let [year, month, day] = today.split('-').map(Number);
-	month--; // Date() uses 0-indexed
-
-	async function nextDownloads(): Promise<Record<string, PackageDownloadInfo>> {
-		const [start] = new Date(year - 1, month, day + 1).toISOString().split('T');
-		const [end] = new Date(year, month, day).toISOString().split('T');
-		const result = await apiRequest<Record<string, PackageDownloadInfo>>(
-			'GET',
-			`/downloads/range/${start}:${end}/${Array.from(remainingNames)
-				.map(name => name + ',')
-				.join('')}`,
-			{ onWarning }
-		);
-		year--;
-		return result;
-	}
+	// The trailing comma keeps the response in the bulk format for a single package
+	const packages = await collectDownloads(packageNames, maxBulkRangeDays, (start, end, names) =>
+		apiRequest<Record<string, DownloadsRange | null>>('GET', `/downloads/range/${start}:${end}/${names.join(',')},`, { onWarning })
+	);
 
 	const result: BulkPackageDownloadInfo = {
-		packages: {},
+		packages,
 		rates: { day: 0, week: 0, month: 0 },
 		total: 0,
 	};
 
-	const bulk = await nextDownloads();
-
-	for (const [name, data] of Object.entries(bulk)) {
-		if (!data) {
-			remainingNames.delete(name);
-			continue;
-		}
-
-		data.total = 0;
-		for (const dl of data.downloads) {
-			data.total += dl.downloads;
-			result.total += dl.downloads;
-		}
-		result.packages[name] = data;
-	}
-
-	while (remainingNames.size) {
-		for (const [name, data] of Object.entries(await nextDownloads())) {
-			if (!data) {
-				remainingNames.delete(name);
-				continue;
-			}
-
-			const pkg = result.packages[name];
-			const { downloads, start } = data;
-			if (downloads.every(d => !d.downloads)) {
-				remainingNames.delete(name);
-				continue;
-			}
-
-			pkg.start = start;
-			for (const dl of downloads) {
-				pkg.downloads.push(dl);
-				pkg.total += dl.downloads;
-				result.total += dl.downloads;
-			}
-
-			if (start == '2015-01-10') remainingNames.delete(name);
-		}
-	}
-
-	for (const data of Object.values(result.packages)) {
-		data.downloads.sort((a, b) => a.day.localeCompare(b.day));
-		data.start = data.downloads.find(d => d.downloads != 0)!.day;
-		data.rates = computeDownloadRates(data);
+	for (const data of Object.values(packages)) {
+		result.total += data.total;
 		result.rates.day += data.rates.day;
 		result.rates.week += data.rates.week;
 		result.rates.month += data.rates.month;
