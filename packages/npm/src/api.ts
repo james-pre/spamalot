@@ -333,11 +333,6 @@ export async function getPackageDownloads(packageName: string, onWarning?: (mess
 	return packages[packageName];
 }
 
-/** A single package gets a trailing comma so the response stays in the bulk format. */
-function bulkList(packageNames: string[]): string {
-	return packageNames.length == 1 ? packageNames[0] + ',' : packageNames.join(',');
-}
-
 export interface BulkPackageDownloadInfo {
 	packages: Record<string, PackageDownloadInfo>;
 	rates: PackageDownloadRates;
@@ -356,9 +351,10 @@ export async function getPackageDownloadsBulk(
 
 		for (let i = 0; i < names.length; i += maxBulkPackages) {
 			const batch = names.slice(i, i + maxBulkPackages);
+			const bulkList = batch.length == 1 ? batch[0] + ',' : batch.join(',');
 			Object.assign(
 				results,
-				await apiRequest<Record<string, DownloadsRange | null>>('GET', `/downloads/range/${start}:${end}/${bulkList(batch)}`, {
+				await apiRequest<Record<string, DownloadsRange | null>>('GET', `/downloads/range/${start}:${end}/${bulkList}`, {
 					onWarning,
 				})
 			);
