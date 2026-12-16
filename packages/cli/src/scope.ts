@@ -2,7 +2,7 @@ import type { ScopeLike } from '@spamalot/core';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { basename, join } from 'node:path';
-import { isRoot, processHasUid } from './system/utils.js';
+import { isRoot, processHasGid, processHasUid } from './system/utils.js';
 
 export class LocalScope implements ScopeLike {
 	readonly type = 'local';
@@ -12,7 +12,7 @@ export class LocalScope implements ScopeLike {
 	protected readonly ownerGid: number;
 
 	get writable() {
-		return isRoot() || this.ownerName == os.userInfo().username || processHasUid(this.ownerUid) || processHasUid(this.ownerGid);
+		return isRoot() || this.ownerName == os.userInfo().username || processHasUid(this.ownerUid) || processHasGid(this.ownerGid);
 	}
 
 	constructor(readonly path: string) {
