@@ -1,5 +1,3 @@
-// Utility types and functions for interacting with the npm API.
-
 import { cacheDir } from '@spamalot/core/node/cache';
 import { debug } from 'ioium/node';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -106,6 +104,7 @@ export interface DailyDownloads {
 	downloads: number;
 }
 
+/** Leaves out today while its count is zero. */
 function downloadsWeightedAverage(downloads: DailyDownloads[], span: number, window: number, weight: number): number {
 	const latest = downloads.at(-1);
 	const latestIsZero = latest?.day == today.toString() && latest?.downloads == 0;
@@ -116,7 +115,6 @@ function downloadsWeightedAverage(downloads: DailyDownloads[], span: number, win
 		let sum = 0,
 			days = 0;
 		for (let day = 1 + block * span; day <= (block + 1) * span; day++) {
-			// if latest day is zero then stats probably haven't been loaded yet
 			const entry = downloads.at(-(day + +latestIsZero));
 			if (!entry) break;
 			sum += entry.downloads;
@@ -261,7 +259,7 @@ interface PendingDownloads {
 	fetched: DailyDownloads[];
 }
 
-/** Fetches the days missing from each package's cache, walking backwards from today. */
+/** Fetches the days missing from each package's cache, walking backwards from today until a package's history begins. */
 async function collectDownloads(
 	packageNames: string[],
 	maxRangeDays: number,
@@ -293,7 +291,6 @@ async function collectDownloads(
 
 			const missing = result.downloads.filter(entry => entry.day >= pkg.start.toString());
 
-			// An empty chunk before any cached history means the package didn't exist yet
 			if (!pkg.cache && pkg.fetched.length && missing.every(entry => !entry.downloads)) {
 				pending.delete(name);
 				continue;
@@ -336,6 +333,11 @@ export async function getPackageDownloads(packageName: string, onWarning?: (mess
 	return packages[packageName];
 }
 
+/** A single package gets a trailing comma so the response stays in the bulk format. */
+function bulkList(packageNames: string[]): string {
+	return packageNames.length == 1 ? packageNames[0] + ',' : packageNames.join(',');
+}
+
 export interface BulkPackageDownloadInfo {
 	packages: Record<string, PackageDownloadInfo>;
 	rates: PackageDownloadRates;
@@ -354,11 +356,11 @@ export async function getPackageDownloadsBulk(
 
 		for (let i = 0; i < names.length; i += maxBulkPackages) {
 			const batch = names.slice(i, i + maxBulkPackages);
-			// A trailing comma keeps a single package in the bulk format but counts toward the batch limit
-			const list = batch.length == 1 ? batch[0] + ',' : batch.join(',');
 			Object.assign(
 				results,
-				await apiRequest<Record<string, DownloadsRange | null>>('GET', `/downloads/range/${start}:${end}/${list}`, { onWarning })
+				await apiRequest<Record<string, DownloadsRange | null>>('GET', `/downloads/range/${start}:${end}/${bulkList(batch)}`, {
+					onWarning,
+				})
 			);
 		}
 

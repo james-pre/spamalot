@@ -13,7 +13,7 @@ export interface PackageManagerLoadOptions {
 export interface PackageManager {
 	readonly name: PackageManagerName;
 
-	/** Load the repositories/registries/etc. */
+	/** Loads the repositories, registries, or other sources the manager uses. */
 	load(options?: PackageManagerLoadOptions): Promise<void>;
 
 	query(...filters: QueryFilter[]): Promise<Package[]>;

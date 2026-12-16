@@ -21,9 +21,6 @@ export async function getMetadata(): Promise<Metadata> {
 	return await request<Metadata>('GET', '/');
 }
 
-/**
- * Supported query parameters for the _changes endpoint on replicate.npmjs.com
- */
 export interface ChangesParams {
 	since?: Seq;
 	limit?: number;
@@ -46,9 +43,7 @@ export interface Changes {
 	pending?: number;
 }
 
-/**
- * Get all changes from the CouchDB changes feed.
- */
+/** Pages through the changes feed starting at `since`. */
 export async function* getChanges(params: ChangesParams = {}): AsyncGenerator<Change> {
 	let since = params.since ?? 0;
 	const limit = Math.min(params.limit ?? 1000, 10000);
@@ -91,9 +86,7 @@ export interface AllDocs {
 	rows: AllDocsRow[];
 }
 
-/**
- * Paginate through all documents in the registry via _all_docs endpoint.
- */
+/** Pages through every document in the registry. */
 export async function* getAll(params: AllDocsParams = {}): AsyncGenerator<AllDocsRow> {
 	const limit = Math.min(params.limit ?? 1000, 10000);
 	let inclusive_end = true,
@@ -119,7 +112,7 @@ export const cachePath = join(cacheDir, 'npm_couchdb.json');
 export interface CouchDBCache {
 	doc_count: number;
 	update_seq: number;
-	// id -> rev
+	/** Revisions by package ID */
 	entries: Record<string, string>;
 }
 
@@ -159,10 +152,7 @@ export async function getCache(): Promise<CouchDBCache> {
 	return { doc_count, update_seq, entries };
 }
 
-/**
- * Remove the local cache file if it exists.
- * Returns true if removed, false if not present.
- */
+/** Returns whether there was a cache to remove. */
 export function removeCache(): boolean {
 	if (existsSync(cachePath)) {
 		unlinkSync(cachePath);
@@ -171,11 +161,7 @@ export function removeCache(): boolean {
 	return false;
 }
 
-/**
- * Apply incremental changes since the cached update_seq and update the local cache file.
- * For each change, prefer the rev from the change entry; fall back to fetching the packument
- * from registry.npmjs.org to obtain a rev if necessary.
- */
+/** Applies the changes since the cached sequence and resolves to how many were applied. */
 export async function update(): Promise<number> {
 	const cache = await getCache();
 

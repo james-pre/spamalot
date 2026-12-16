@@ -70,18 +70,10 @@ export interface Transaction {
 	readonly conflictingPackages: Package[];
 	readonly isEmpty: boolean;
 
-	/**
-	 * Download the needed packages
-	 */
 	download(options?: TransactionDownloadOptions): void | Promise<void>;
 
-	/**
-	 * Run the transaction
-	 */
 	run(options?: TransactionRunOptions): void | Promise<void>;
 
-	/**
-	 * Set the description to be used in the transaction history
-	 */
+	/** Sets the description recorded in the transaction history. */
 	setDescription?(description: string): void;
 }

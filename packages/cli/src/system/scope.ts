@@ -5,10 +5,7 @@ import * as os from 'node:os';
 import type { UserScope } from '../scope.js';
 import { isRoot } from './utils.js';
 
-/**
- * A manager from an optional backend package.
- * The package is imported when the manager is loaded, so a missing backend fails like any other manager.
- */
+/** Imports an optional backend on `load`, so a missing backend fails like any other manager. */
 function optionalManager(name: PackageManagerName, importBackend: () => Promise<{ default: PackageManager }>): PackageManager {
 	let backend: PackageManager | undefined;
 

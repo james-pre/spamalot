@@ -53,27 +53,17 @@ function remoteRefToPackage(ref: flatpak.RemoteRef): PackageFlatpak {
 	};
 }
 
-/** The package fields a valued query filter may target. */
 const filterableFields = ['name', 'version', 'description', 'url', 'license'] as const;
 type FilterableField = (typeof filterableFields)[number];
 
-/**
- * Build a predicate from a valued query filter (e.g. `['name', 'icontains', 'gnome']`).
- * The value may be a list, in which case a match against any entry passes.
- */
+/** Matches packages where any of the filter's values compares true. */
 function makePredicate([field, cmp, value]: [FilterableField, QueryCmp, string | string[]]): (pkg: PackageFlatpak) => boolean {
 	const values = Array.isArray(value) ? value : [value];
 	return pkg => values.some(v => doQueryCmp(pkg[field] ?? '', cmp, v));
 }
 
-/**
- * Resolve a spec to a full flatpak ref (e.g. `app/org.gnome.Calculator/x86_64/stable`).
- *
- * A spec may already be a full ref, or a short application id — in which case
- * the currently installed ref with that name is looked up.
- */
+/** Resolves an application ID to its installed ref, passing full refs through. */
 function resolveInstalledRef(spec: string): string {
-	// Already a full ref (kind/name/arch/branch)
 	if (spec.includes('/')) return spec;
 
 	const match = installation.listInstalledRefs().find(ref => ref.name === spec);
@@ -82,16 +72,11 @@ function resolveInstalledRef(spec: string): string {
 	return match.formatRef();
 }
 
-/**
- * Parse an install spec into a `[remote, ref]` pair. The remote is either given
- * explicitly as `remote:ref` or, when omitted, resolved from the remotes that
- * advertise the ref.
- */
+/** Splits a `remote:ref` spec, finding a remote that provides the ref when none is given. */
 function parseInstallSpec(spec: string): [remote: string, ref: string] {
 	const sep = spec.indexOf(':');
 	if (sep !== -1) return [spec.slice(0, sep), spec.slice(sep + 1)];
 
-	// No explicit remote: find one advertising a ref with this name.
 	for (const remote of installation.listRemotes()) {
 		if (remote.getDisabled()) continue;
 
@@ -102,7 +87,7 @@ function parseInstallSpec(spec: string): [remote: string, ref: string] {
 	throw new Error(`Could not find a remote providing flatpak '${spec}'; specify one as 'remote:${spec}'`);
 }
 
-/** Build a best-effort {@link TransactionPackage} from a resolved ref. */
+/** Uses the installed ref's metadata when there is one. */
 function toTxPackage(ref: string, action: string, origin?: string): TransactionPackage {
 	const [, name, , branch] = ref.split('/');
 	const installed = installation.listInstalledRefs().find(r => r.formatRef() === ref);
@@ -142,8 +127,6 @@ export class FlatpakTransaction implements Transaction {
 			this.packages.push(toTxPackage(ref, 'reinstall', remote));
 		}
 
-		// Flatpak has no notion of downgrade distinct from installing a specific commit;
-		// treat downgrades as updates so a version/commit spec is honored.
 		for (const spec of [...(init.upgrade ?? []), ...(init.downgrade ?? [])]) {
 			const ref = resolveInstalledRef(spec);
 			this.tx.addUpdate(ref, [], null);
@@ -157,8 +140,6 @@ export class FlatpakTransaction implements Transaction {
 		}
 	}
 
-	// Flatpak resolves and pulls dependencies automatically; it surfaces
-	// unresolved dependencies as an error at run time rather than a list.
 	readonly brokenDependencyPackages = [];
 	readonly conflictingPackages = [];
 
@@ -166,10 +147,7 @@ export class FlatpakTransaction implements Transaction {
 		return this.tx.isEmpty();
 	}
 
-	/**
-	 * Flatpak's binding has no phase separate from {@link run} for downloading,
-	 * so this is a no-op; packages are pulled as part of {@link run}.
-	 */
+	/** Packages are downloaded by {@link run}. */
 	download(): void {}
 
 	run(options: TransactionRunOptions = {}): void {
@@ -219,7 +197,6 @@ export default {
 					packages = installation.listInstalledRefsForUpdate().map(installedRefToPackage);
 					break;
 				case 'available':
-					// set below
 					break;
 				default:
 					throw new Error(`Unsupported flatpak query filter '${filter}'`);
