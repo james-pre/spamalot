@@ -1,4 +1,14 @@
-import type { Backend, PackageManager, QueryFilter, Transaction, TransactionInit } from '@spamalot/core';
+import {
+	isFieldFilter,
+	matchesFilter,
+	UnsupportedFilterError,
+	type Backend,
+	type FieldFilter,
+	type PackageManager,
+	type QueryFilter,
+	type Transaction,
+	type TransactionInit,
+} from '@spamalot/core';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { parseLockFile } from './package-json.js';
@@ -14,19 +24,19 @@ export class Npm implements PackageManager {
 
 	async load() {}
 
-	/** Packages without a lockfile have nothing installed. */
+	/** Only installed packages are known, and packages without a lockfile have none. */
 	async query(...filters: QueryFilter[]) {
-		const lock = fs.existsSync(this.lockFilePath) ? Array.from(parseLockFile(this.lockFilePath)) : [];
+		const fieldFilters: FieldFilter[] = [];
+		for (const filter of filters) {
+			if (isFieldFilter(filter)) fieldFilters.push(filter);
+			else if (filter != 'installed') throw new UnsupportedFilterError(this.name, filter);
+		}
 
-		for (const filter of filters)
-			switch (filter) {
-				case 'installed':
-					return lock;
-				default:
-					throw new Error('Unsupported filter: ' + JSON.stringify(filter));
-			}
+		if (!fs.existsSync(this.lockFilePath)) return [];
 
-		return [];
+		return parseLockFile(this.lockFilePath)
+			.filter(pkg => fieldFilters.every(filter => matchesFilter(pkg, filter)))
+			.toArray();
 	}
 
 	transaction(init: TransactionInit): Promise<Transaction> {

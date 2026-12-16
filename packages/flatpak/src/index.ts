@@ -3,11 +3,13 @@ import { EventEmitter } from 'node:events';
 import { userInfo } from 'node:os';
 import * as flatpak from '../native/flatpak.js';
 import {
-	doQueryCmp,
+	isFieldFilter,
+	matchesFilter,
+	UnsupportedFilterError,
 	type Backend,
+	type FieldFilter,
 	type Package,
 	type PackageManager,
-	type QueryCmp,
 	type QueryFilter,
 	type Transaction,
 	type TransactionEvents,
@@ -53,15 +55,6 @@ function remoteRefToPackage(ref: flatpak.RemoteRef): PackageFlatpak {
 		kind: ref.kind,
 		reason: refKindToReason[ref.kind],
 	};
-}
-
-const filterableFields = ['name', 'version', 'description', 'url', 'license'] as const;
-type FilterableField = (typeof filterableFields)[number];
-
-/** Matches packages where any of the filter's values compares true. */
-function makePredicate([field, cmp, value]: [FilterableField, QueryCmp, string | string[]]): (pkg: PackageFlatpak) => boolean {
-	const values = Array.isArray(value) ? value : [value];
-	return pkg => values.some(v => doQueryCmp(pkg[field] ?? '', cmp, v));
 }
 
 /** Resolves an application ID to its installed ref, passing full refs through. */
@@ -192,14 +185,12 @@ export class Flatpak implements PackageManager {
 	async query(...filters: QueryFilter[]): Promise<PackageFlatpak[]> {
 		const { installation } = this;
 
-		const predicates: ((pkg: PackageFlatpak) => boolean)[] = [];
+		const fieldFilters: FieldFilter[] = [];
 		let packages: PackageFlatpak[] | undefined;
 
 		for (const filter of filters) {
-			if (Array.isArray(filter)) {
-				const [field, cmp, value] = filter;
-				if (!(filterableFields as readonly string[]).includes(field)) throw new Error(`Unsupported flatpak query field '${field}'`);
-				predicates.push(makePredicate([field as FilterableField, cmp as QueryCmp, value as string | string[]]));
+			if (isFieldFilter(filter)) {
+				fieldFilters.push(filter);
 				continue;
 			}
 
@@ -213,7 +204,7 @@ export class Flatpak implements PackageManager {
 				case 'available':
 					break;
 				default:
-					throw new Error(`Unsupported flatpak query filter '${filter}'`);
+					throw new UnsupportedFilterError(this.name, filter);
 			}
 		}
 
@@ -223,7 +214,7 @@ export class Flatpak implements PackageManager {
 			.flatMap(remote => installation.listRemoteRefsSync(remote.getName()))
 			.map(remoteRefToPackage);
 
-		return packages.filter(pkg => predicates.every(predicate => predicate(pkg)));
+		return packages.filter(pkg => fieldFilters.every(filter => matchesFilter(pkg, filter)));
 	}
 
 	async transaction(init: TransactionInit) {

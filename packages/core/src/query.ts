@@ -1,3 +1,6 @@
+import * as semver from 'semver';
+import type { Package } from './package.js';
+
 export type QueryCmp =
 	| 'eq'
 	| 'neq'
@@ -24,94 +27,126 @@ export type QueryCmp =
 	| 'iglob'
 	| 'not_iglob';
 
-export type QueryFilterFlags =
-	| 'available'
-	| 'downgradable'
-	| 'downgrades'
-	| 'duplicates'
-	| 'installed'
-	| 'installonly'
-	| 'leaves'
-	| 'leaves_groups'
-	| 'priority'
-	| 'reboot_suggested'
-	| 'recent'
-	| 'unneeded'
-	| 'upgradable'
-	| 'upgrades'
-	| 'userinstalled'
-	| 'versionlock';
+export const queryFlags = ['installed', 'available', 'upgradable'] as const;
 
-type ValuedKeys =
-	| 'arch'
-	| 'conflicts'
-	| 'description'
-	| 'enhances'
-	| 'epoch'
-	| 'file'
-	| 'from_repo_id'
-	| 'location'
-	| 'name'
-	| 'obsoletes'
-	| 'provides'
-	| 'recommends'
-	| 'release'
-	| 'repo_id'
-	| 'requires'
-	| 'suggests'
-	| 'summary'
-	| 'supplements'
-	| 'url'
-	| 'version';
+export type QueryFlag = (typeof queryFlags)[number];
 
-export type QueryFilter =
-	| QueryFilterFlags
-	| [ValuedKeys, QueryCmp, value: string | string[]]
-	| ['recent', timestamp?: number | bigint | Date]
-	| ['advisories', ...[filter: 'name' | 'packages' | 'reference' | 'severity' | 'type', QueryCmp, value: string | string[]][]];
+export const queryFields = ['name', 'version', 'description', 'url', 'license'] as const satisfies (keyof Package)[];
 
-export function doQueryCmp(actual: string, cmp: QueryCmp, expected: string): boolean {
-	const a = actual ?? '';
+export type QueryField = (typeof queryFields)[number];
+
+/** Matches when any of the values compares true, or when none do for negated comparisons. */
+export type FieldFilter<Field extends string = QueryField> = [field: Field, cmp: QueryCmp, value: string | string[]];
+
+/** The filters every package manager supports. */
+export type QueryFilter = QueryFlag | FieldFilter;
+
+export function isFieldFilter(filter: unknown): filter is FieldFilter {
+	return Array.isArray(filter) && (queryFields as readonly unknown[]).includes(filter[0]);
+}
+
+export class UnsupportedFilterError extends Error {
+	override name = 'UnsupportedFilterError';
+
+	constructor(
+		public readonly manager: string,
+		public readonly filter: unknown
+	) {
+		super(`${manager} does not support the query filter ${JSON.stringify(filter)}`);
+	}
+}
+
+/** Uses semver when both versions are valid, and otherwise compares digit runs as numbers. */
+export function compareVersions(left: string, right: string): number {
+	if (semver.valid(left) && semver.valid(right)) return semver.compare(left, right);
+	return left.localeCompare(right, 'en', { numeric: true });
+}
+
+/** Converts an fnmatch-style pattern, supporting `*`, `?`, and bracket expressions. */
+export function globToRegExp(pattern: string, flags?: string): RegExp {
+	let source = '';
+	for (let i = 0; i < pattern.length; i++) {
+		const char = pattern[i];
+
+		if (char == '*') source += '.*';
+		else if (char == '?') source += '.';
+		else if (char == '[' && pattern.indexOf(']', i + 2) != -1) {
+			const end = pattern.indexOf(']', i + 2);
+			const body = pattern.slice(i + 1, end).replaceAll('\\', '\\\\');
+			source += '[' + (body[0] == '!' ? '^' + body.slice(1) : body) + ']';
+			i = end;
+		} else source += RegExp.escape(char);
+	}
+	return new RegExp('^' + source + '$', flags);
+}
+
+const negations = {
+	neq: 'eq',
+	not_exact: 'exact',
+	not_iexact: 'iexact',
+	not_contains: 'contains',
+	not_icontains: 'icontains',
+	not_glob: 'glob',
+	not_iglob: 'iglob',
+} as const satisfies Partial<Record<QueryCmp, QueryCmp>>;
+
+type PositiveCmp = Exclude<QueryCmp, keyof typeof negations>;
+
+const versionOrderings: Partial<Record<PositiveCmp, (order: number) => boolean>> = {
+	gt: order => order > 0,
+	gte: order => order >= 0,
+	lt: order => order < 0,
+	lte: order => order <= 0,
+};
+
+function compare(actual: string, cmp: PositiveCmp, expected: string): boolean {
 	switch (cmp) {
 		case 'eq':
 		case 'exact':
-			return a === expected;
-		case 'neq':
-		case 'not_exact':
-			return a !== expected;
+			return actual === expected;
 		case 'iexact':
-			return a.toLowerCase() === expected.toLowerCase();
-		case 'not_iexact':
-			return a.toLowerCase() !== expected.toLowerCase();
+			return actual.toLowerCase() === expected.toLowerCase();
 		case 'contains':
-			return a.includes(expected);
-		case 'not_contains':
-			return !a.includes(expected);
+			return actual.includes(expected);
 		case 'icontains':
-			return a.toLowerCase().includes(expected.toLowerCase());
-		case 'not_icontains':
-			return !a.toLowerCase().includes(expected.toLowerCase());
+			return actual.toLowerCase().includes(expected.toLowerCase());
 		case 'startswith':
-			return a.startsWith(expected);
+			return actual.startsWith(expected);
 		case 'istartswith':
-			return a.toLowerCase().startsWith(expected.toLowerCase());
+			return actual.toLowerCase().startsWith(expected.toLowerCase());
 		case 'endswith':
-			return a.endsWith(expected);
+			return actual.endsWith(expected);
 		case 'iendswith':
-			return a.toLowerCase().endsWith(expected.toLowerCase());
+			return actual.toLowerCase().endsWith(expected.toLowerCase());
 		case 'gt':
-			return a > expected;
+			return actual > expected;
 		case 'gte':
-			return a >= expected;
+			return actual >= expected;
 		case 'lt':
-			return a < expected;
+			return actual < expected;
 		case 'lte':
-			return a <= expected;
+			return actual <= expected;
 		case 'regex':
-			return new RegExp(expected).test(a);
+			return new RegExp(expected).test(actual);
 		case 'iregex':
-			return new RegExp(expected, 'i').test(a);
-		default:
-			throw new Error(`Unsupported comparison '${cmp}' for flatpak query`);
+			return new RegExp(expected, 'i').test(actual);
+		case 'glob':
+			return globToRegExp(expected).test(actual);
+		case 'iglob':
+			return globToRegExp(expected, 'i').test(actual);
 	}
+}
+
+/** Orders `version` with {@link compareVersions} and compares every other field as text. */
+export function matchesFilter(pkg: Package, [field, cmp, value]: FieldFilter): boolean {
+	const actual = pkg[field] ?? '';
+	const negated = cmp in negations;
+	const positive: PositiveCmp = negated ? negations[cmp as keyof typeof negations] : (cmp as PositiveCmp);
+	const ordering = versionOrderings[positive];
+
+	const matches = (expected: string) =>
+		field == 'version' && ordering ? ordering(compareVersions(actual, expected)) : compare(actual, positive, expected);
+
+	const values = Array.isArray(value) ? value : [value];
+	return values.some(matches) != negated;
 }

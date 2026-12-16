@@ -1,17 +1,115 @@
 import * as dnf5 from 'libdnf';
 import { EventEmitter } from 'node:events';
-import type {
-	Backend,
-	Package,
-	PackageManager,
-	QueryFilter,
-	Transaction,
-	TransactionEvents,
-	TransactionInit,
-	TransactionPackage,
+import {
+	isFieldFilter,
+	matchesFilter,
+	type Backend,
+	type FieldFilter,
+	type Package,
+	type PackageManager,
+	type QueryCmp,
+	type QueryField,
+	type QueryFilter,
+	type Transaction,
+	type TransactionEvents,
+	type TransactionInit,
+	type TransactionPackage,
 } from '@spamalot/core';
 
-function convertFilters(filters: QueryFilter[]): dnf5.PackageQueryFilter[] {
+export type DnfQueryFlag =
+	| 'available'
+	| 'downgradable'
+	| 'downgrades'
+	| 'duplicates'
+	| 'installed'
+	| 'installonly'
+	| 'leaves'
+	| 'leaves_groups'
+	| 'priority'
+	| 'reboot_suggested'
+	| 'recent'
+	| 'unneeded'
+	| 'upgradable'
+	| 'upgrades'
+	| 'userinstalled'
+	| 'versionlock';
+
+const dnfQueryKeys = [
+	'arch',
+	'conflicts',
+	'description',
+	'enhances',
+	'epoch',
+	'file',
+	'from_repo_id',
+	'location',
+	'name',
+	'obsoletes',
+	'provides',
+	'recommends',
+	'release',
+	'repo_id',
+	'requires',
+	'suggests',
+	'summary',
+	'supplements',
+	'url',
+	'version',
+] as const;
+
+export type DnfQueryKey = (typeof dnfQueryKeys)[number];
+
+export type DnfAdvisoryFilter = [filter: 'name' | 'packages' | 'reference' | 'severity' | 'type', QueryCmp, value: string | string[]];
+
+/** The filters libdnf supports. */
+export type DnfNativeFilter =
+	DnfQueryFlag | FieldFilter<DnfQueryKey> | ['recent', timestamp?: number | bigint | Date] | ['advisories', ...DnfAdvisoryFilter[]];
+
+export type DnfQueryFilter = QueryFilter | DnfNativeFilter;
+
+const unsupportedTextCmps = new Set<QueryCmp>([
+	'gt',
+	'gte',
+	'lt',
+	'lte',
+	'startswith',
+	'istartswith',
+	'endswith',
+	'iendswith',
+	'regex',
+	'iregex',
+]);
+
+/** Comparisons libdnf rejects for each common field. */
+const unsupportedCmps: Partial<Record<QueryField, ReadonlySet<QueryCmp>>> = {
+	name: unsupportedTextCmps,
+	description: unsupportedTextCmps,
+	url: unsupportedTextCmps,
+	version: new Set([
+		'iexact',
+		'not_iexact',
+		'contains',
+		'not_contains',
+		'icontains',
+		'not_icontains',
+		'startswith',
+		'istartswith',
+		'endswith',
+		'iendswith',
+		'regex',
+		'iregex',
+		'iglob',
+		'not_iglob',
+	]),
+};
+
+function isNativeFilter(filter: DnfQueryFilter): filter is DnfNativeFilter {
+	if (!isFieldFilter(filter)) return true;
+	const [field, cmp] = filter;
+	return (dnfQueryKeys as readonly string[]).includes(field) && !unsupportedCmps[field]?.has(cmp);
+}
+
+function convertFilters(filters: DnfNativeFilter[]): dnf5.PackageQueryFilter[] {
 	return filters.map(f =>
 		!Array.isArray(f)
 			? f
@@ -125,13 +223,24 @@ const manager = {
 	async load(options?: dnf5.LoadReposOptions) {
 		dnf5.loadRepos(options);
 	},
+	/** Filters libdnf does not support are matched after querying. */
 	async query(...filters) {
-		return dnf5.query(...convertFilters(filters)).map(parsePackage);
+		const native: DnfNativeFilter[] = [];
+		const fallback: FieldFilter[] = [];
+		for (const filter of filters) {
+			if (isNativeFilter(filter)) native.push(filter);
+			else fallback.push(filter as FieldFilter);
+		}
+
+		return dnf5
+			.query(...convertFilters(native))
+			.map(parsePackage)
+			.filter(pkg => fallback.every(filter => matchesFilter(pkg, filter)));
 	},
 	async transaction(init) {
 		return new DnfTransaction(init);
 	},
-} satisfies PackageManager;
+} satisfies PackageManager<DnfQueryFilter>;
 
 export const backend: Backend = {
 	name: 'dnf',
