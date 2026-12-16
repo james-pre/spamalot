@@ -18,7 +18,7 @@ export const PackageLockEntry = z
 		optionalDependencies: z.record(z.string(), z.string()),
 		workspaces: z.string().array(),
 		bin: z.record(z.string(), z.string()),
-		engines: z.record(z.string(), z.string()),
+		engines: z.union([z.record(z.string(), z.string()), z.string().array()]),
 		funding: z.unknown(),
 	})
 	.partial();
