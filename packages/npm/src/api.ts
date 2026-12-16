@@ -5,8 +5,7 @@ import { debug } from 'ioium/node';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { STATUS_CODES } from 'node:http';
 import { dirname, join } from 'node:path';
-
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+import { setTimeout } from 'node:timers/promises';
 
 export const scopedPackageName = /^@[-\w.]+\/[-\w.]+$/;
 
@@ -76,7 +75,7 @@ export async function apiRequest<T>(method: RequestMethod, href: string, options
 		if (res.status == 429 && retry <= maxRetries) {
 			onWarning?.('Too many requests, waiting...');
 			diagnostics.retries++;
-			await wait(Math.pow(2, retry) * 1000);
+			await setTimeout(Math.pow(2, retry) * 1000);
 			continue;
 		}
 
