@@ -1,11 +1,14 @@
-import { getPackages } from '@spamalot/core';
-import { formatPackage, formatPackageSummary } from '@spamalot/core/node/display';
+import { getPackages, type ScopeLike } from '@spamalot/core';
+import { formatPackage, formatPackageSummary, managerColors } from '@spamalot/core/node/display';
 import { program } from 'commander';
 import * as io from 'ioium/node';
 import $pkg from '../../package.json' with { type: 'json' };
 import { configCommand } from '@james-pre/config/cli';
+import { loadBackends } from '../backends.js';
 import { config, configManager, loadConfig } from '../config.js';
-import { getSourceRepoPackages, shortSourceRepoString } from '../scm/repo.js';
+import { prettyPath } from '../scm/paths.js';
+import { shortSourceRepoString } from '../scm/repo.js';
+import { LocalScope } from '../scope.js';
 import * as scm from '../scm/scm.js';
 import { system } from '../system/scope.js';
 
@@ -37,37 +40,42 @@ spam.command('ls')
 	.option('-s, --scope <type...>', 'Filter by scope type')
 	.option('-q, --quiet', 'Hide some output, e.g. manager failures')
 	.action(async function (options) {
-		if (!options.scope || options.scope.includes('local'))
-			for (const repo of config.repos) {
-				const [scm, path] = shortSourceRepoString(repo);
+		function onFail(name: string, error: Error) {
+			if (!options.quiet) io.warn(name, 'failed:', io.errorText(error));
+		}
 
-				const pkgs = getSourceRepoPackages(repo);
+		const backends = (await loadBackends(config.backends, { onFail })).filter(
+			backend => !options.manager || options.manager.includes(backend.name)
+		);
+		const colors = managerColors(backends);
 
-				if (options.manager && !pkgs.some(pkg => options.manager?.includes(pkg.from))) continue;
+		async function list(label: string, scope: ScopeLike) {
+			const packages = await Array.fromAsync(getPackages(scope, backends, { onManagerFail: onFail }));
 
-				if (options.summary) {
-					console.log(scm, path + ':', formatPackageSummary(pkgs, options.manager));
-				} else {
-					console.log(scm, path + ':');
-					for (const pkg of pkgs) if (!options.manager || options.manager.includes(pkg.from)) console.log(formatPackage(pkg));
-				}
+			if (options.manager && !packages.length) return;
+
+			if (options.summary) {
+				console.log(label + ':', formatPackageSummary(packages, colors));
+				return;
 			}
 
-		const globalPkgs = await Array.fromAsync(
-			getPackages(system, {
-				onManagerFail(manager, err) {
-					if (options.quiet) return;
-					io.warn(manager, 'failed:', err);
-				},
-			})
-		);
-
-		if (options.summary) {
-			console.log('<global>:', formatPackageSummary(globalPkgs, options.manager));
-		} else {
-			console.log('<global>:');
-			for (const pkg of globalPkgs) if (!options.manager || options.manager.includes(pkg.from)) console.log(formatPackage(pkg));
+			console.log(label + ':');
+			for (const pkg of packages) console.log(formatPackage(pkg, colors));
 		}
+
+		if (!options.scope || options.scope.includes('local'))
+			for (const repo of config.repos) {
+				let scope: LocalScope;
+				try {
+					scope = new LocalScope(repo.path);
+				} catch (error) {
+					onFail(prettyPath(repo.path), error as Error);
+					continue;
+				}
+				await list(shortSourceRepoString(repo).join(' '), scope);
+			}
+
+		if (!options.scope || options.scope.includes('system')) await list('<global>', system);
 	});
 
 export default spam;

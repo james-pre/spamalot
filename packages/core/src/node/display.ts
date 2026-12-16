@@ -1,26 +1,25 @@
 import { styleText, type InspectColor } from 'node:util';
+import type { Backend } from '../backend.js';
 import type { Package } from '../package.js';
 
-export const packageManagerColors: Record<string, InspectColor> = {
-	dnf: 'blue',
-	flatpak: 'cyanBright',
-	npm: 'red',
-	yarn: 'red',
-};
+export type ManagerColors = Record<string, InspectColor | undefined>;
 
-function styleManager(name: string): string {
-	return styleText(packageManagerColors[name] ?? 'white', name);
+export function managerColors(backends: Iterable<Backend>): ManagerColors {
+	return Object.fromEntries(Array.from(backends, backend => [backend.name, backend.color]));
 }
 
-export function formatPackage(dep: Package & { from: string }) {
-	return `- ${styleManager(dep.from)}/${dep.name} ${styleText('dim', dep.version || '(unknown version)')}`;
+function styleManager(name: string, colors: ManagerColors): string {
+	return styleText(colors[name] ?? 'white', name);
 }
 
-export function formatPackageSummary(deps: Iterable<Package & { from: string }>, packageManagers?: string[]) {
+export function formatPackage(dep: Package & { from: string }, colors: ManagerColors = {}) {
+	return `- ${styleManager(dep.from, colors)}/${dep.name} ${styleText('dim', dep.version || '(unknown version)')}`;
+}
+
+export function formatPackageSummary(deps: Iterable<Package & { from: string }>, colors: ManagerColors = {}) {
 	return (
 		Object.entries(Object.groupBy(deps, dep => dep.from))
-			.filter(([from]) => !packageManagers || packageManagers.includes(from))
-			.map(([from, dependencies]) => `${dependencies!.length} ${styleManager(from)}`)
+			.map(([from, dependencies]) => `${dependencies!.length} ${styleManager(from, colors)}`)
 			.join(', ') || styleText('dim', '(no dependencies)')
 	);
 }

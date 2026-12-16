@@ -1,6 +1,6 @@
-import type { PackageManager, QueryFilter, Transaction, TransactionInit } from '@spamalot/core';
-import { join } from 'node:path';
+import type { Backend, PackageManager, QueryFilter, Transaction, TransactionInit } from '@spamalot/core';
 import * as fs from 'node:fs';
+import { join } from 'node:path';
 import { parseLockFile } from './package-json.js';
 
 export class Npm implements PackageManager {
@@ -12,12 +12,11 @@ export class Npm implements PackageManager {
 		return join(this.prefix, 'package-lock.json');
 	}
 
-	async load() {
-		if (!fs.existsSync(this.lockFilePath)) throw new Error('Missing package-lock.json');
-	}
+	async load() {}
 
+	/** Packages without a lockfile have nothing installed. */
 	async query(...filters: QueryFilter[]) {
-		const lock = Array.from(parseLockFile(this.lockFilePath));
+		const lock = fs.existsSync(this.lockFilePath) ? Array.from(parseLockFile(this.lockFilePath)) : [];
 
 		for (const filter of filters)
 			switch (filter) {
@@ -34,3 +33,20 @@ export class Npm implements PackageManager {
 		throw new Error('Function not implemented.');
 	}
 }
+
+const systemPrefix = '/usr/lib';
+
+export const backend: Backend = {
+	name: 'npm',
+	color: 'red',
+	detect(scope) {
+		switch (scope.type) {
+			case 'system':
+				if (fs.existsSync(join(systemPrefix, 'package-lock.json'))) return new Npm(systemPrefix);
+				return;
+			case 'local':
+				if (fs.existsSync(join(scope.path, 'package.json'))) return new Npm(scope.path);
+				return;
+		}
+	},
+};

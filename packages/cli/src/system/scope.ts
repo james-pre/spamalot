@@ -1,45 +1,14 @@
-import type { PackageManager, ScopeLike } from '@spamalot/core';
-import { Npm } from '@spamalot/npm';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
+import type { ScopeLike } from '@spamalot/core';
 import type { UserScope } from '../scope.js';
 import { isRoot } from './utils.js';
 
-/** Imports an optional backend on `load`, so a missing backend fails like any other manager. */
-function optionalManager(name: string, importBackend: () => Promise<{ default: PackageManager }>): PackageManager {
-	let backend: PackageManager | undefined;
-
-	function loaded(): PackageManager {
-		if (!backend) throw new Error(`${name} is not loaded`);
-		return backend;
-	}
-
-	return {
-		name,
-		async load(options) {
-			backend = (await importBackend()).default;
-			await backend.load(options);
-		},
-		query: (...filters) => loaded().query(...filters),
-		transaction: init => loaded().transaction(init),
-	};
-}
-
-export function* packageManagers() {
-	yield optionalManager('dnf', () => import('@spamalot/dnf'));
-	yield optionalManager('flatpak', () => import('@spamalot/flatpak'));
-	if (fs.existsSync('/usr/lib/package-lock.json')) yield new Npm('/usr/lib');
-}
-
 export const system = {
 	type: 'system',
-	get name() {
-		return os.homedir();
-	},
+	name: 'system',
+	path: '/',
 	get writable() {
 		return isRoot();
 	},
-	packageManagers,
 	get contains(): UserScope[] {
 		// @todo
 		return [];

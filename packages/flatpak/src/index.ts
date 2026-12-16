@@ -1,17 +1,18 @@
 import * as io from 'ioium/node';
+import { userInfo } from 'node:os';
 import * as flatpak from '../native/flatpak.js';
 import {
 	doQueryCmp,
+	type Backend,
 	type Package,
 	type PackageManager,
 	type QueryCmp,
+	type QueryFilter,
 	type Transaction,
 	type TransactionInit,
 	type TransactionPackage,
 	type TransactionRunOptions,
 } from '@spamalot/core';
-
-let installation: flatpak.Installation;
 
 const refKindToReason = {
 	[0]: 'app',
@@ -63,7 +64,7 @@ function makePredicate([field, cmp, value]: [FilterableField, QueryCmp, string |
 }
 
 /** Resolves an application ID to its installed ref, passing full refs through. */
-function resolveInstalledRef(spec: string): string {
+function resolveInstalledRef(installation: flatpak.Installation, spec: string): string {
 	if (spec.includes('/')) return spec;
 
 	const match = installation.listInstalledRefs().find(ref => ref.name === spec);
@@ -73,7 +74,7 @@ function resolveInstalledRef(spec: string): string {
 }
 
 /** Splits a `remote:ref` spec, finding a remote that provides the ref when none is given. */
-function parseInstallSpec(spec: string): [remote: string, ref: string] {
+function parseInstallSpec(installation: flatpak.Installation, spec: string): [remote: string, ref: string] {
 	const sep = spec.indexOf(':');
 	if (sep !== -1) return [spec.slice(0, sep), spec.slice(sep + 1)];
 
@@ -88,7 +89,7 @@ function parseInstallSpec(spec: string): [remote: string, ref: string] {
 }
 
 /** Uses the installed ref's metadata when there is one. */
-function toTxPackage(ref: string, action: string, origin?: string): TransactionPackage {
+function toTxPackage(installation: flatpak.Installation, ref: string, action: string, origin?: string): TransactionPackage {
 	const [, name, , branch] = ref.split('/');
 	const installed = installation.listInstalledRefs().find(r => r.formatRef() === ref);
 
@@ -107,36 +108,40 @@ function toTxPackage(ref: string, action: string, origin?: string): TransactionP
 }
 
 export class FlatpakTransaction implements Transaction {
-	protected tx = new flatpak.Transaction(installation);
+	protected tx: flatpak.Transaction;
 
 	public readonly packages: TransactionPackage[] = [];
 
-	constructor(public readonly init: TransactionInit) {
+	constructor(
+		protected readonly installation: flatpak.Installation,
+		public readonly init: TransactionInit
+	) {
+		this.tx = new flatpak.Transaction(installation);
 		if (init.allowErasing) this.tx.setForceUninstall(true);
 		if (init.reinstall?.length) this.tx.setReinstall(true);
 
 		for (const spec of init.install ?? []) {
-			const [remote, ref] = parseInstallSpec(spec);
+			const [remote, ref] = parseInstallSpec(installation, spec);
 			this.tx.addInstall(remote, ref, []);
-			this.packages.push(toTxPackage(ref, 'install', remote));
+			this.packages.push(toTxPackage(installation, ref, 'install', remote));
 		}
 
 		for (const spec of init.reinstall ?? []) {
-			const [remote, ref] = parseInstallSpec(spec);
+			const [remote, ref] = parseInstallSpec(installation, spec);
 			this.tx.addInstall(remote, ref, []);
-			this.packages.push(toTxPackage(ref, 'reinstall', remote));
+			this.packages.push(toTxPackage(installation, ref, 'reinstall', remote));
 		}
 
 		for (const spec of [...(init.upgrade ?? []), ...(init.downgrade ?? [])]) {
-			const ref = resolveInstalledRef(spec);
+			const ref = resolveInstalledRef(installation, spec);
 			this.tx.addUpdate(ref, [], null);
-			this.packages.push(toTxPackage(ref, 'upgrade'));
+			this.packages.push(toTxPackage(installation, ref, 'upgrade'));
 		}
 
 		for (const spec of init.remove ?? []) {
-			const ref = resolveInstalledRef(spec);
+			const ref = resolveInstalledRef(installation, spec);
 			this.tx.addUninstall(ref);
-			this.packages.push(toTxPackage(ref, 'remove'));
+			this.packages.push(toTxPackage(installation, ref, 'remove'));
 		}
 	}
 
@@ -167,19 +172,31 @@ export class FlatpakTransaction implements Transaction {
 	}
 }
 
-export default {
-	name: 'flatpak',
-	async load() {
-		const installations = flatpak.getSystemInstallations();
-		io.debug(`flatpak: loaded installations (${installations.map(i => i.getId()).join(', ')}), using ${installations[0].getId()}`);
+export type InstallationKind = 'system' | 'user';
 
-		installation = installations[0];
-	},
-	async query(...filters): Promise<PackageFlatpak[]> {
-		if (!installation) throw new Error('Flatpak manager not initialized');
+export class Flatpak implements PackageManager {
+	readonly name = 'flatpak';
+
+	protected _installation?: flatpak.Installation;
+
+	constructor(readonly kind: InstallationKind) {}
+
+	get installation(): flatpak.Installation {
+		if (!this._installation) throw new Error('Flatpak manager not loaded');
+		return this._installation;
+	}
+
+	async load() {
+		this._installation = this.kind == 'user' ? flatpak.Installation.newUser() : flatpak.getSystemInstallations()[0];
+		if (!this._installation) throw new Error('No system installation');
+		io.debug(`flatpak: using ${this.kind} installation ${this._installation.getId()}`);
+	}
+
+	async query(...filters: QueryFilter[]): Promise<PackageFlatpak[]> {
+		const { installation } = this;
 
 		const predicates: ((pkg: PackageFlatpak) => boolean)[] = [];
-		let packages: PackageFlatpak[];
+		let packages: PackageFlatpak[] | undefined;
 
 		for (const filter of filters) {
 			if (Array.isArray(filter)) {
@@ -209,11 +226,19 @@ export default {
 			.flatMap(remote => installation.listRemoteRefsSync(remote.getName()))
 			.map(remoteRefToPackage);
 
-		return packages.filter(pkg => predicates.every(p => p(pkg)));
-	},
-	async transaction(init) {
-		if (!installation) throw new Error('Flatpak manager not initialized');
+		return packages.filter(pkg => predicates.every(predicate => predicate(pkg)));
+	}
 
-		return new FlatpakTransaction(init);
+	async transaction(init: TransactionInit) {
+		return new FlatpakTransaction(this.installation, init);
+	}
+}
+
+export const backend: Backend = {
+	name: 'flatpak',
+	color: 'cyanBright',
+	detect(scope) {
+		if (scope.type == 'system') return new Flatpak('system');
+		if (scope.type == 'user' && scope.name == userInfo().username) return new Flatpak('user');
 	},
-} satisfies PackageManager;
+};

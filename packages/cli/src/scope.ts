@@ -1,5 +1,4 @@
-import type { PackageManager, ScopeLike } from '@spamalot/core';
-import { Npm } from '@spamalot/npm';
+import type { ScopeLike } from '@spamalot/core';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { basename, join } from 'node:path';
@@ -25,12 +24,6 @@ export class LocalScope implements ScopeLike {
 		this.name = basename(this.path);
 	}
 
-	packageManagers() {
-		const pms: PackageManager[] = [];
-		if (fs.existsSync(join(this.path, 'package.json'))) pms.push(new Npm(this.path));
-		return pms;
-	}
-
 	get sourceControl() {
 		if (fs.existsSync(join(this.path, '.git'))) return 'git' as const;
 	}
@@ -43,12 +36,11 @@ export class UserScope implements ScopeLike {
 		return isRoot() || this.name == os.userInfo().username;
 	}
 
-	constructor(readonly name: string) {}
-
-	packageManagers() {
-		// @todo
-		return [];
+	get path() {
+		return this.name == os.userInfo().username ? os.homedir() : join('/home', this.name);
 	}
+
+	constructor(readonly name: string) {}
 
 	get contains(): LocalScope[] {
 		// @todo

@@ -1,7 +1,5 @@
-import { sourceControlTools, type Package } from '@spamalot/core';
-import * as npm from '@spamalot/npm';
-import { existsSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { sourceControlTools } from '@spamalot/core';
+import { relative, resolve } from 'node:path';
 import { styleText } from 'node:util';
 import * as z from 'zod';
 import { config } from '../config.js';
@@ -11,7 +9,6 @@ export const SourceRepository = z.object({
 	path: z.string(),
 	name: z.string().nullish(),
 	scm: z.literal(sourceControlTools),
-	packageManagers: z.string().array(),
 });
 export interface SourceRepository extends z.infer<typeof SourceRepository> {}
 
@@ -27,30 +24,14 @@ export function* resolveSourceRepos(args: string[], recursive: boolean = false):
 	}
 }
 
-export function formatSourceRepo(repo: SourceRepository): string {
+export function formatSourceRepo(repo: SourceRepository, managers: string[]): string {
 	return `Name             : ${repo.name || styleText('dim', '(unnamed)')}
 			Path             : ${repo.path}
 			Source Control   : ${repo.scm}
-			Package Managers : ${repo.packageManagers.join(', ')}
+			Package Managers : ${managers.join(', ') || styleText('dim', '(none)')}
 			`.replaceAll('\t', '');
 }
 
 export function shortSourceRepoString(repo: SourceRepository): string[] {
 	return [styleText(repo.scm == 'git' ? 'green' : 'red', repo.scm), prettyPath(repo.path)];
-}
-
-export function* getSourceRepoPackages(repo: SourceRepository): Generator<Package & { from: string }> {
-	const result: Package[] = [];
-
-	for (const pm of repo.packageManagers) {
-		switch (pm) {
-			case 'npm': {
-				if (existsSync(join(repo.path, 'package-lock.json')))
-					yield* npm.parseLockFile(join(repo.path, 'package-lock.json')).map(pkg => Object.assign(pkg, { from: 'npm' }));
-				break;
-			}
-		}
-	}
-
-	return result;
 }

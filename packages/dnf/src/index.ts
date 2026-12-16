@@ -1,5 +1,6 @@
 import * as dnf5 from 'libdnf';
 import type {
+	Backend,
 	Package,
 	PackageManager,
 	QueryFilter,
@@ -103,7 +104,7 @@ export class DnfTransaction implements Transaction {
 	}
 }
 
-export default {
+const manager = {
 	name: 'dnf',
 	async load(options?: dnf5.LoadReposOptions) {
 		dnf5.loadRepos(options);
@@ -115,3 +116,9 @@ export default {
 		return new DnfTransaction(init);
 	},
 } satisfies PackageManager;
+
+export const backend: Backend = {
+	name: 'dnf',
+	color: 'blue',
+	detect: scope => (scope.type == 'system' ? manager : undefined),
+};

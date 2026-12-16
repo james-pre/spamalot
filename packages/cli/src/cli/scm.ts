@@ -1,8 +1,11 @@
+import { detectManagers } from '@spamalot/core';
 import * as io from 'ioium/node';
 import * as fs from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { styleText } from 'node:util';
+import { loadBackends } from '../backends.js';
 import { config, configManager } from '../config.js';
+import { LocalScope } from '../scope.js';
 import { prettyPath, resolvePaths } from '../scm/paths.js';
 import { formatSourceRepo, resolveSourceRepos, shortSourceRepoString } from '../scm/repo.js';
 import { run as runSCM } from '../scm/scm.js';
@@ -26,9 +29,11 @@ const scm = spam
 scm.command('info')
 	.description('Show information about managed repositories')
 	.argument('<repos...>', 'Repo names or paths')
-	.action(function spam_git_info(repos) {
+	.action(async function spam_git_info(repos) {
+		const backends = await loadBackends(config.backends);
 		for (const repo of resolveSourceRepos(repos)) {
-			console.log(formatSourceRepo(repo));
+			const managers = await Array.fromAsync(detectManagers(new LocalScope(repo.path), backends), manager => manager.name);
+			console.log(formatSourceRepo(repo, managers));
 		}
 	});
 
@@ -71,12 +76,7 @@ scm.command('add')
 				continue;
 			}
 
-			const packages: string[] = [];
-
-			if (dir.includes('package.json')) packages.push('npm');
-			// if (dir.includes('yarn.lock')) packages.push('yarn');
-
-			config.repos.push({ path: resolve(path), scm: 'git', packageManagers: packages, name: basename(path) });
+			config.repos.push({ path: resolve(path), scm: 'git', name: basename(path) });
 			console.log(styleText('green', '+ ' + prettyPath(path)));
 		}
 		configManager.update({ repos: config.repos });
