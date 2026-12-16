@@ -3,7 +3,8 @@ import { formatPackage, formatPackageSummary } from '@spamalot/core/node/display
 import { program } from 'commander';
 import * as io from 'ioium/node';
 import $pkg from '../../package.json' with { type: 'json' };
-import { config, defaultConfigPath, loadConfig } from '../config.js';
+import { configCommand } from '@james-pre/config/cli';
+import { config, configManager, loadConfig } from '../config.js';
 import { getSourceRepoPackages, shortSourceRepoString } from '../scm/repo.js';
 import * as scm from '../scm/scm.js';
 import { system } from '../system/scope.js';
@@ -13,13 +14,15 @@ const spam = program
 	.version($pkg.version)
 	.description($pkg.description)
 	.option('--debug', 'Enable debug mode')
-	.option('-c, --config <path>', 'Path to config file', defaultConfigPath);
+	.option('-c, --config <path>', 'Use this config file instead of the default ones');
 
 spam.hook('preAction', cmd => {
 	const opts = cmd.opts();
 	loadConfig(opts.config);
 	io._setDebugOutput(opts.debug ?? false);
 });
+
+configCommand(spam, configManager);
 
 spam.command('pull')
 	.description('Pull changes from all managed repositories')

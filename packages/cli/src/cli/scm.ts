@@ -2,7 +2,7 @@ import * as io from 'ioium/node';
 import * as fs from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { styleText } from 'node:util';
-import { config, saveConfig } from '../config.js';
+import { config, configManager } from '../config.js';
 import { prettyPath, resolvePaths } from '../scm/paths.js';
 import { formatSourceRepo, resolveSourceRepos, shortSourceRepoString } from '../scm/repo.js';
 import { run as runSCM } from '../scm/scm.js';
@@ -79,7 +79,7 @@ scm.command('add')
 			config.repos.push({ path: resolve(path), scm: 'git', packageManagers: packages, name: basename(path) });
 			console.log(styleText('green', '+ ' + prettyPath(path)));
 		}
-		saveConfig(opts.config);
+		configManager.update({ repos: config.repos });
 	});
 
 scm.command('list')
@@ -111,7 +111,7 @@ scm.command('remove')
 			console.log(styleText('red', '- ' + prettyPath(dir) + ' (missing)'));
 			i--;
 		}
-		saveConfig(opts.config);
+		configManager.update({ repos: config.repos });
 	});
 
 const wip_cli = scm.command('wip').description('Hand off uncommitted changes between devices using WIP refs');

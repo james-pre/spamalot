@@ -29,11 +29,13 @@
 		"build": "tsc -b"
 	},
 	"dependencies": {
+		"@james-pre/config": "^1.2.3",
 		"@spamalot/core": "^0.1.0",
 		"@spamalot/npm": "^0.2.0",
 		"commander": "^15.0.0",
 		"ioium": "^1.0.0",
-		"zod": "^4.3.6"
+		"utilium": "^3.16.0",
+		"zod": "^4.6.7"
 	},
 	"optionalDependencies": {
 		"@spamalot/dnf": "^0.1.0",
