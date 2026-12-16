@@ -25,7 +25,7 @@ export const PackageLockEntry = z
 export interface PackageLockEntry extends z.infer<typeof PackageLockEntry> {}
 
 export const PackageLock = z.object({
-	name: z.string(),
+	name: z.string().optional(),
 	version: z.string().nullish(),
 	lockfileVersion: z.int().positive(),
 	requires: z.boolean().optional(),
