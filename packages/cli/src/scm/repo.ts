@@ -1,4 +1,4 @@
-import { packageManagerNames, sourceControlTools, type Package, type PackageManagerName } from '@spamalot/core';
+import { sourceControlTools, type Package } from '@spamalot/core';
 import * as npm from '@spamalot/npm';
 import { existsSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -11,7 +11,7 @@ export const SourceRepository = z.object({
 	path: z.string(),
 	name: z.string().nullish(),
 	scm: z.literal(sourceControlTools),
-	packageManagers: z.literal(packageManagerNames).array(),
+	packageManagers: z.string().array(),
 });
 export interface SourceRepository extends z.infer<typeof SourceRepository> {}
 
@@ -39,14 +39,14 @@ export function shortSourceRepoString(repo: SourceRepository): string[] {
 	return [styleText(repo.scm == 'git' ? 'green' : 'red', repo.scm), prettyPath(repo.path)];
 }
 
-export function* getSourceRepoPackages(repo: SourceRepository): Generator<Package & { from: PackageManagerName }> {
+export function* getSourceRepoPackages(repo: SourceRepository): Generator<Package & { from: string }> {
 	const result: Package[] = [];
 
 	for (const pm of repo.packageManagers) {
 		switch (pm) {
 			case 'npm': {
 				if (existsSync(join(repo.path, 'package-lock.json')))
-					yield* npm.parseLockFile(join(repo.path, 'package-lock.json')).map(pkg => Object.assign(pkg, { from: 'npm' as const }));
+					yield* npm.parseLockFile(join(repo.path, 'package-lock.json')).map(pkg => Object.assign(pkg, { from: 'npm' }));
 				break;
 			}
 		}

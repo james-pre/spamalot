@@ -1,4 +1,3 @@
-import type { PackageManagerName } from '@spamalot/core';
 import * as io from 'ioium/node';
 import * as fs from 'node:fs';
 import { basename, resolve } from 'node:path';
@@ -72,7 +71,7 @@ scm.command('add')
 				continue;
 			}
 
-			const packages: PackageManagerName[] = [];
+			const packages: string[] = [];
 
 			if (dir.includes('package.json')) packages.push('npm');
 			// if (dir.includes('yarn.lock')) packages.push('yarn');

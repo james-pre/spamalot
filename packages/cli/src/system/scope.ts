@@ -1,4 +1,4 @@
-import type { PackageManager, PackageManagerName, ScopeLike } from '@spamalot/core';
+import type { PackageManager, ScopeLike } from '@spamalot/core';
 import { Npm } from '@spamalot/npm';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -6,7 +6,7 @@ import type { UserScope } from '../scope.js';
 import { isRoot } from './utils.js';
 
 /** Imports an optional backend on `load`, so a missing backend fails like any other manager. */
-function optionalManager(name: PackageManagerName, importBackend: () => Promise<{ default: PackageManager }>): PackageManager {
+function optionalManager(name: string, importBackend: () => Promise<{ default: PackageManager }>): PackageManager {
 	let backend: PackageManager | undefined;
 
 	function loaded(): PackageManager {

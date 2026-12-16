@@ -1,11 +1,11 @@
-import type { PackageManager, PackageManagerName } from './manager.js';
+import type { PackageManager } from './manager.js';
 
 export const sourceControlTools = ['git'] as const;
 
 export type SourceControlTool = (typeof sourceControlTools)[number];
 
 export interface GetPackageOptions {
-	onManagerFail?(from: PackageManagerName, error: Error): void;
+	onManagerFail?(from: string, error: Error): void;
 }
 
 export interface ScopeLike {
@@ -26,7 +26,7 @@ export async function* getPackages(scope: ScopeLike, opts: GetPackageOptions = {
 		try {
 			await manager.load({ write: false });
 
-			for (const pkg of await manager.query('installed')) yield Object.assign(pkg, { from: manager.name } as const);
+			for (const pkg of await manager.query('installed')) yield Object.assign(pkg, { from: manager.name });
 		} catch (err: any) {
 			opts.onManagerFail?.(manager.name, err);
 		}

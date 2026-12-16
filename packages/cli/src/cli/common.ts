@@ -1,4 +1,4 @@
-import { getPackages, type PackageManagerName } from '@spamalot/core';
+import { getPackages } from '@spamalot/core';
 import { formatPackage, formatPackageSummary } from '@spamalot/core/node/display';
 import { program } from 'commander';
 import * as io from 'ioium/node';
@@ -43,7 +43,7 @@ spam.command('ls')
 				if (options.manager && !pkgs.some(pkg => options.manager?.includes(pkg.from))) continue;
 
 				if (options.summary) {
-					console.log(scm, path + ':', formatPackageSummary(pkgs, options.manager as PackageManagerName[]));
+					console.log(scm, path + ':', formatPackageSummary(pkgs, options.manager));
 				} else {
 					console.log(scm, path + ':');
 					for (const pkg of pkgs) if (!options.manager || options.manager.includes(pkg.from)) console.log(formatPackage(pkg));
@@ -60,7 +60,7 @@ spam.command('ls')
 		);
 
 		if (options.summary) {
-			console.log('<global>:', formatPackageSummary(globalPkgs, options.manager as PackageManagerName[]));
+			console.log('<global>:', formatPackageSummary(globalPkgs, options.manager));
 		} else {
 			console.log('<global>:');
 			for (const pkg of globalPkgs) if (!options.manager || options.manager.includes(pkg.from)) console.log(formatPackage(pkg));
