@@ -167,10 +167,6 @@ export class FlatpakTransaction extends EventEmitter<TransactionEvents> implemen
 			this.emit('complete', success);
 		}
 	}
-
-	setDescription(description: string): void {
-		this.tx.setParentWindow(description);
-	}
 }
 
 export type InstallationKind = 'system' | 'user';
