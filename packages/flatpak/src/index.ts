@@ -1,4 +1,5 @@
 import * as io from 'ioium/node';
+import { EventEmitter } from 'node:events';
 import { userInfo } from 'node:os';
 import * as flatpak from '../native/flatpak.js';
 import {
@@ -9,9 +10,9 @@ import {
 	type QueryCmp,
 	type QueryFilter,
 	type Transaction,
+	type TransactionEvents,
 	type TransactionInit,
 	type TransactionPackage,
-	type TransactionRunOptions,
 } from '@spamalot/core';
 
 const refKindToReason = {
@@ -107,7 +108,7 @@ function toTxPackage(installation: flatpak.Installation, ref: string, action: st
 	return { package: pkg, action, reason: pkg.reason ?? 'user' };
 }
 
-export class FlatpakTransaction implements Transaction {
+export class FlatpakTransaction extends EventEmitter<TransactionEvents> implements Transaction {
 	protected tx: flatpak.Transaction;
 
 	public readonly packages: TransactionPackage[] = [];
@@ -116,6 +117,7 @@ export class FlatpakTransaction implements Transaction {
 		protected readonly installation: flatpak.Installation,
 		public readonly init: TransactionInit
 	) {
+		super();
 		this.tx = new flatpak.Transaction(installation);
 		if (init.allowErasing) this.tx.setForceUninstall(true);
 		if (init.reinstall?.length) this.tx.setReinstall(true);
@@ -153,17 +155,16 @@ export class FlatpakTransaction implements Transaction {
 	}
 
 	/** Packages are downloaded by {@link run}. */
-	download(): void {}
+	async download(): Promise<void> {}
 
-	run(options: TransactionRunOptions = {}): void {
-		const total = BigInt(this.packages.length);
-		options.onBeforeBegin?.(total);
+	async run(): Promise<void> {
+		this.emit('begin', BigInt(this.packages.length));
 
 		let success = false;
 		try {
 			success = this.tx.run();
 		} finally {
-			options.onAfterComplete?.(success);
+			this.emit('complete', success);
 		}
 	}
 

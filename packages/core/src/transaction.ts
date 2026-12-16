@@ -1,11 +1,5 @@
+import type { EventEmitter } from 'node:events';
 import type { Package } from './package.js';
-
-export interface TransactionDownloadOptions {
-	onDownload?(description: string, totalToDownload: number): void;
-	onProgress?(totalToDownload: number, downloaded: number): void;
-	onEnd?(status: number, message: string): void;
-	onMirrorFailure?(message: string, url: string, metadata: string): void;
-}
 
 export interface TransactionInit {
 	allowErasing?: boolean;
@@ -25,54 +19,49 @@ export interface TransactionPackage {
 	replacedBy?: Package[];
 }
 
-export type TransactionPackageCallback = (item: TransactionPackage) => void;
-export type TransactionTotalCallback = (total: bigint) => void;
-export type TransactionAmountTotalCallback = (amount: bigint, total: bigint) => void;
-export type TransactionPackageTotalCallback = (item: TransactionPackage, total: bigint) => void;
+/** Amounts and totals for downloads are in bytes. */
+export interface TransactionEvents {
+	'download:start': [description: string, total: number];
+	'download:progress': [downloaded: number, total: number];
+	'download:end': [status: number, message: string];
+	'download:mirror_failure': [message: string, url: string, metadata: string];
 
-export type TransactionPackageAmountTotalCallback = (item: TransactionPackage, amount: bigint, total: bigint) => void;
+	begin: [total: bigint];
+	complete: [success: boolean];
 
-export type TransactionScriptStopCallback = (item: TransactionPackage | null, type: string, returnCode: bigint) => void;
+	'prepare:start': [total: bigint];
+	'prepare:progress': [amount: bigint, total: bigint];
+	'prepare:stop': [total: bigint];
 
-export interface TransactionRunOptions {
-	onBeforeBegin?: TransactionTotalCallback;
-	onAfterComplete?: (success: boolean) => void;
+	'install:start': [item: TransactionPackage, total: bigint];
+	'install:progress': [item: TransactionPackage, amount: bigint, total: bigint];
+	'install:stop': [item: TransactionPackage, amount: bigint, total: bigint];
 
-	onInstallStart?: TransactionPackageTotalCallback;
-	onInstallProgress?: TransactionPackageAmountTotalCallback;
-	onInstallStop?: TransactionPackageAmountTotalCallback;
+	'uninstall:start': [item: TransactionPackage, total: bigint];
+	'uninstall:progress': [item: TransactionPackage, amount: bigint, total: bigint];
+	'uninstall:stop': [item: TransactionPackage, amount: bigint, total: bigint];
 
-	onTransactionStart?: TransactionTotalCallback;
-	onTransactionProgress?: TransactionAmountTotalCallback;
-	onTransactionStop?: TransactionTotalCallback;
+	'verify:start': [total: bigint];
+	'verify:progress': [amount: bigint, total: bigint];
+	'verify:stop': [total: bigint];
 
-	onUninstallStart?: TransactionPackageTotalCallback;
-	onUninstallProgress?: TransactionPackageAmountTotalCallback;
-	onUninstallStop?: TransactionPackageAmountTotalCallback;
+	'script:start': [item: TransactionPackage | null, type: string];
+	'script:stop': [item: TransactionPackage | null, type: string, returnCode: bigint];
+	'script:error': [item: TransactionPackage | null, type: string, returnCode: bigint];
 
-	onUnpackError?: TransactionPackageCallback;
-	onCpioError?: TransactionPackageCallback;
-
-	onScriptStart?(item: TransactionPackage | null, type: string): void;
-	onScriptStop?: TransactionScriptStopCallback;
-	onScriptError?: TransactionScriptStopCallback;
-
-	onElemProgress?: TransactionPackageAmountTotalCallback;
-
-	onVerifyStart?: TransactionTotalCallback;
-	onVerifyProgress?: TransactionAmountTotalCallback;
-	onVerifyStop?: TransactionTotalCallback;
+	'package:error': [item: TransactionPackage, kind: 'unpack' | 'cpio'];
+	'package:progress': [item: TransactionPackage, amount: bigint, total: bigint];
 }
 
-export interface Transaction {
+export interface Transaction extends EventEmitter<TransactionEvents> {
 	readonly packages: TransactionPackage[];
 	readonly brokenDependencyPackages: Package[];
 	readonly conflictingPackages: Package[];
 	readonly isEmpty: boolean;
 
-	download(options?: TransactionDownloadOptions): void | Promise<void>;
+	download(): Promise<void>;
 
-	run(options?: TransactionRunOptions): void | Promise<void>;
+	run(): Promise<void>;
 
 	/** Sets the description recorded in the transaction history. */
 	setDescription?(description: string): void;

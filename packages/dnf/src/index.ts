@@ -1,13 +1,14 @@
 import * as dnf5 from 'libdnf';
+import { EventEmitter } from 'node:events';
 import type {
 	Backend,
 	Package,
 	PackageManager,
 	QueryFilter,
 	Transaction,
+	TransactionEvents,
 	TransactionInit,
 	TransactionPackage,
-	TransactionRunOptions,
 } from '@spamalot/core';
 
 function convertFilters(filters: QueryFilter[]): dnf5.PackageQueryFilter[] {
@@ -41,10 +42,11 @@ function parseTxPackage(txPkg: dnf5.TransactionPackage): TransactionPackage {
 	};
 }
 
-export class DnfTransaction implements Transaction {
+export class DnfTransaction extends EventEmitter<TransactionEvents> implements Transaction {
 	protected tx: dnf5.Transaction;
 
 	constructor(public readonly init: TransactionInit) {
+		super();
 		const dnfInit: dnf5.TransactionInit = { allowErasing: init.allowErasing, operations: [] };
 
 		for (const [type, values] of [
@@ -77,25 +79,39 @@ export class DnfTransaction implements Transaction {
 		return this.tx.isEmpty;
 	}
 
-	async download(options?: dnf5.TransactionDownloadOptions): Promise<void> {
-		this.tx.download(options);
+	async download(): Promise<void> {
+		this.tx.download({
+			onDownload: (description, total) => this.emit('download:start', description, total),
+			onProgress: (total, downloaded) => this.emit('download:progress', downloaded, total),
+			onEnd: (status, message) => this.emit('download:end', status, message),
+			onMirrorFailure: (message, url, metadata) => this.emit('download:mirror_failure', message, url, metadata),
+		});
 	}
 
-	run(options: TransactionRunOptions = {}): void {
+	async run(): Promise<void> {
+		const script = (item: dnf5.TransactionPackage | null) => item && parseTxPackage(item);
+
 		this.tx.run({
-			...options,
-			onInstallStart: (item, total) => options.onInstallStart?.(item && parseTxPackage(item), total),
-			onInstallProgress: (item, amount, total) => options.onInstallProgress?.(item && parseTxPackage(item), amount, total),
-			onInstallStop: (item, amount, total) => options.onInstallStop?.(item && parseTxPackage(item), amount, total),
-			onUninstallStart: (item, total) => options.onUninstallStart?.(item && parseTxPackage(item), total),
-			onUninstallProgress: (item, amount, total) => options.onUninstallProgress?.(item && parseTxPackage(item), amount, total),
-			onUninstallStop: (item, amount, total) => options.onUninstallStop?.(item && parseTxPackage(item), amount, total),
-			onUnpackError: item => options.onUnpackError?.(item && parseTxPackage(item)),
-			onCpioError: item => options.onCpioError?.(item && parseTxPackage(item)),
-			onScriptStart: (item, nevra, type) => options.onScriptStart?.(item && parseTxPackage(item), type),
-			onScriptStop: (item, nevra, type, returnCode) => options.onScriptStop?.(item && parseTxPackage(item), type, returnCode),
-			onScriptError: (item, nevra, type, returnCode) => options.onScriptError?.(item && parseTxPackage(item), type, returnCode),
-			onElemProgress: (item, amount, total) => options.onElemProgress?.(item && parseTxPackage(item), amount, total),
+			onBeforeBegin: total => this.emit('begin', total),
+			onAfterComplete: success => this.emit('complete', success),
+			onTransactionStart: total => this.emit('prepare:start', total),
+			onTransactionProgress: (amount, total) => this.emit('prepare:progress', amount, total),
+			onTransactionStop: total => this.emit('prepare:stop', total),
+			onInstallStart: (item, total) => this.emit('install:start', parseTxPackage(item), total),
+			onInstallProgress: (item, amount, total) => this.emit('install:progress', parseTxPackage(item), amount, total),
+			onInstallStop: (item, amount, total) => this.emit('install:stop', parseTxPackage(item), amount, total),
+			onUninstallStart: (item, total) => this.emit('uninstall:start', parseTxPackage(item), total),
+			onUninstallProgress: (item, amount, total) => this.emit('uninstall:progress', parseTxPackage(item), amount, total),
+			onUninstallStop: (item, amount, total) => this.emit('uninstall:stop', parseTxPackage(item), amount, total),
+			onVerifyStart: total => this.emit('verify:start', total),
+			onVerifyProgress: (amount, total) => this.emit('verify:progress', amount, total),
+			onVerifyStop: total => this.emit('verify:stop', total),
+			onUnpackError: item => this.emit('package:error', parseTxPackage(item), 'unpack'),
+			onCpioError: item => this.emit('package:error', parseTxPackage(item), 'cpio'),
+			onScriptStart: (item, nevra, type) => this.emit('script:start', script(item), type),
+			onScriptStop: (item, nevra, type, returnCode) => this.emit('script:stop', script(item), type, returnCode),
+			onScriptError: (item, nevra, type, returnCode) => this.emit('script:error', script(item), type, returnCode),
+			onElemProgress: (item, amount, total) => this.emit('package:progress', parseTxPackage(item), amount, total),
 		});
 	}
 
