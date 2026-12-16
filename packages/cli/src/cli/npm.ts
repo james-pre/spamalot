@@ -194,19 +194,25 @@ cli.command('stats')
 
 const npm_db = cli.command('db').description('Manage the local npm database');
 
+async function readOrDownloadCache(): Promise<replicate.CouchDBCache> {
+	const cache = replicate.readCache();
+	if (cache) return cache;
+	await io.assertYes('The npm database needs to be downloaded, which will take a while. Continue?');
+	return await replicate.download();
+}
+
 npm_db
 	.command('status')
 	.description('Show local cache status')
 	.action(async () => {
 		const { doc_count, update_seq } = await replicate.getMetadata();
 
-		if (!fs.existsSync(replicate.cachePath)) {
+		const cache = replicate.readCache();
+		if (!cache) {
 			console.log('No local cache.');
 			console.log(`Remote has ${num(doc_count)} entries and ${num(update_seq)} changes.`);
 			return;
 		}
-
-		const cache = await replicate.getCache();
 
 		const cachedEntries = Object.keys(cache.entries).length;
 		const diff = update_seq - cache.update_seq;
@@ -235,12 +241,13 @@ npm_db
 	.alias('up')
 	.description('Download the latest npm database')
 	.action(async () => {
-		if (!fs.existsSync(replicate.cachePath)) {
-			await replicate.getCache();
+		const cache = replicate.readCache();
+		if (!cache) {
+			await readOrDownloadCache();
 			return;
 		}
 
-		const applied = await replicate.update();
+		const applied = await replicate.update(cache);
 		console.log('Applied', num(applied), 'changes.');
 	});
 
@@ -249,7 +256,7 @@ npm_db
 	.description('Show cached rev for package id')
 	.argument('<id>', 'Package id')
 	.action(async id => {
-		const cache = await replicate.getCache();
+		const cache = await readOrDownloadCache();
 		const rev = cache.entries[id];
 		if (typeof rev === 'undefined') console.log('not found');
 		else console.log(rev);
@@ -388,7 +395,7 @@ cli.command('check-name')
 		}
 
 		let checkedNames = new Set();
-		const cache = await replicate.getCache();
+		const cache = await readOrDownloadCache();
 		const normalizedNames = Object.create(null);
 
 		for (const id of Object.keys(cache.entries)) normalizedNames[normalize(id)] = id;

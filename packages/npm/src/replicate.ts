@@ -1,10 +1,8 @@
 import { cacheDir } from '@spamalot/core/node/cache';
 import { dirname, join } from 'node:path';
 import { apiRequest, type RequestMethod } from './api.js';
-import * as z from 'zod';
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import * as io from 'ioium/node';
-import { createInterface } from 'node:readline/promises';
 
 function request<T>(method: RequestMethod, href: string, body?: object): Promise<T> {
 	return apiRequest<T>(method, href, { base: 'https://replicate.npmjs.com/', body });
@@ -121,19 +119,25 @@ function saveCache(cache: CouchDBCache): void {
 	io.writeJSON(cachePath, cache);
 }
 
-export async function getCache(): Promise<CouchDBCache> {
-	if (existsSync(cachePath)) return JSON.parse(readFileSync(cachePath, 'utf8'));
+/** Returns `undefined` when there is no cache. */
+export function readCache(): CouchDBCache | undefined {
+	let text: string;
+	try {
+		text = readFileSync(cachePath, 'utf8');
+	} catch (error: any) {
+		if (error.code == 'ENOENT') return;
+		throw new Error(`Could not read ${cachePath}: ${io.errorText(error)}`);
+	}
 
-	using rl = createInterface(process.stdin, process.stdout);
+	try {
+		return JSON.parse(text);
+	} catch (error) {
+		throw new Error(`Could not parse ${cachePath}: ${io.errorText(error)}`);
+	}
+}
 
-	const ok = z
-		.stringbool()
-		.safeParse(await rl.question('Need to download full couchdb. This will take a while. Is this ok [y/N]: ')).data;
-
-	rl.close();
-
-	if (!ok) throw 'Aborted.';
-
+/** Downloads every entry in the registry and saves them as the cache, which takes a while. */
+export async function download(): Promise<CouchDBCache> {
 	const { doc_count, update_seq } = await getMetadata();
 
 	using _ = io.start('Downloading entries');
@@ -162,9 +166,7 @@ export function removeCache(): boolean {
 }
 
 /** Applies the changes since the cached sequence and resolves to how many were applied. */
-export async function update(): Promise<number> {
-	const cache = await getCache();
-
+export async function update(cache: CouchDBCache): Promise<number> {
 	let applied = 0;
 	const { update_seq, doc_count } = await getMetadata();
 
