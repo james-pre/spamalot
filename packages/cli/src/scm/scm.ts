@@ -40,7 +40,8 @@ export async function pull(repository: Repository, progress: (text: string) => v
 	if (remote && remote != '.') await repository.fetch(remote, remoteCallbacks(repository, progress));
 
 	const { type } = repository.merge(head.upstream, { fastForward: 'only' });
-	return type == 'up-to-date' ? 'up to date' : 'fast-forwarded to ' + head.upstream;
+	if (type == 'up-to-date') return styleText('green', 'up to date');
+	return styleText('cyan', 'fast-forwarded to ') + styleText(['cyan', 'bold'], head.upstream);
 }
 
 export interface Options {
@@ -67,7 +68,7 @@ export async function run({ name, operation, concurrency }: Options) {
 			async run(repo, progress) {
 				using repository = new Repository(repo.path);
 				const text = await operation(repository, progress);
-				return { status: 'succeeded', text: text || 'done' };
+				return { status: 'succeeded', text: text || styleText('green', 'done') };
 			},
 		},
 		config.repos
