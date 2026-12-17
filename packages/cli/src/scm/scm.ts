@@ -1,77 +1,78 @@
-import type { SourceControlTool } from '@spamalot/core';
 import * as io from 'ioium/node';
+import { Repository } from 'libgit2.node';
 import { styleText } from 'node:util';
 import { config } from '../config.js';
 import { prettyPath } from './paths.js';
+import { remoteCallbacks } from './remote.js';
+
+/**
+ * Something done to every managed repository
+ * @returns Text describing the result
+ */
+export type Operation = (repository: Repository, progress: (text: string) => void) => Promise<string | void>;
+
+/**
+ * Fetches every remote, continuing past remotes that fail.
+ */
+export async function fetch(repository: Repository, progress: (text: string) => void): Promise<void> {
+	const callbacks = remoteCallbacks(repository, progress);
+	const failures: string[] = [];
+	for (const { name } of repository.remotes()) {
+		if (!name) continue;
+		try {
+			await repository.fetch(name, callbacks);
+		} catch (error) {
+			failures.push(`${name}: ${io.errorText(error)}`);
+		}
+	}
+	if (failures.length) throw new Error(failures.join(', '));
+}
+
+/**
+ * Fetches the upstream of the current branch and fast-forwards to it.
+ */
+export async function pull(repository: Repository, progress: (text: string) => void): Promise<string> {
+	const head = repository.branches({ type: 'local' }).find(branch => branch.isHead);
+	if (!head) throw new Error('Not on a branch');
+	if (!head.upstream) throw new Error(`${head.shorthand} has no upstream`);
+
+	const remote = repository.getConfig(`branch.${head.shorthand}.remote`);
+	if (remote && remote != '.') await repository.fetch(remote, remoteCallbacks(repository, progress));
+
+	const { type } = repository.merge(head.upstream, { fastForward: 'only' });
+	return type == 'up-to-date' ? 'up to date' : 'fast-forwarded to ' + head.upstream;
+}
 
 export interface Options {
-	args: Record<SourceControlTool, string[]>;
-	opName?: string;
-	opIng?: string;
-	jobSuccess?: string;
-	fullSuccess?: string;
+	/** The name of the operation, such as "fetch" */
+	name: string;
+	operation: Operation;
 	concurrency: number;
 }
 
-export async function run(options: Options) {
+export async function run({ name, operation, concurrency }: Options) {
 	if (!config.repos.length) {
 		io.warn('No repositories configured.');
 		return;
 	}
 
-	options.opName ??= options.args.git[0];
-	options.opIng ??= options.opName[0].toUpperCase() + options.opName.slice(1) + 'ing';
+	const verb = name[0].toUpperCase() + name.slice(1);
+	console.log(verb + 'ing', styleText('blueBright', config.repos.length.toString()), 'repositories...');
 
-	console.log(options.opIng, styleText('blueBright', config.repos.length.toString()), 'repositories...');
-
-	const { failed, noJobs } = await io.jobs.runCommands(
+	const { failed } = await io.jobs.runWithData(
 		{
-			concurrency: options.concurrency,
+			concurrency,
 			jobStartText: styleText('cyan', 'starting...'),
-			parseLine(line: string) {
-				if (line.startsWith('fatal:')) throw line.slice(6).trim();
-
-				const percentMatch = line.match(/(\d+)%/);
-				const percent = percentMatch ? percentMatch[1] : null;
-
-				const countMatch = line.match(/\((\d+)\/(\d+)\)/);
-				const count = countMatch ? `${countMatch[1]}/${countMatch[2]}` : null;
-
-				let size: string | null = null;
-				let rate: string | null = null;
-
-				const parts = line.split('|').map(p => p.trim());
-				if (parts[0]) {
-					const sizeMatch = parts[0].match(/(\d+(?:\.\d+)?)\s+([KMG]i?B)/i);
-					if (sizeMatch) size = `${sizeMatch[1]} ${sizeMatch[2]}`;
-				}
-				if (parts[1]) {
-					const rateMatch = parts[1].match(/(\d+(?:\.\d+)?)\s+([KMG]i?B\/s)/i);
-					if (rateMatch) rate = `${rateMatch[1]} ${rateMatch[2]}`;
-				}
-
-				let status = '';
-
-				if (percent) status += percent.padStart(3, ' ') + '% ';
-				if (size) status += size + ' ';
-				if (rate) status += `@ ${rate} `;
-				if (count) status += `(${count})`;
-
-				return status || line;
+			name: repo => prettyPath(repo.path),
+			async run(repo, progress) {
+				using repository = new Repository(repo.path);
+				const text = await operation(repository, progress);
+				return { status: 'succeeded', text: text || 'done' };
 			},
 		},
-		config.repos.map(repo => ({
-			argv:
-				repo.scm == 'git'
-					? ['git', '-C', repo.path, ...options.args.git]
-					: (() => {
-							throw new Error('Unsupported SCM: ' + repo.scm);
-						})(),
-			name: prettyPath(repo.path),
-		}))
+		config.repos
 	);
 
-	if (noJobs) io.log('Nothing to do.');
-	else if (failed) io.exit(`Failed to ${options.opName} ${failed} repositories.`);
-	else console.log(styleText('green', options.fullSuccess ?? 'Complete!'));
+	if (failed) io.exit(`Failed to ${name} ${failed} repositories.`);
+	console.log(styleText('green', 'Complete!'));
 }

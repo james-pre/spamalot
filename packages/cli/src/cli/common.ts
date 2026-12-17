@@ -28,9 +28,9 @@ spam.hook('preAction', cmd => {
 configCommand(spam, configManager);
 
 spam.command('pull')
-	.description('Pull changes from all managed repositories')
+	.description('Fetch and fast-forward the current branch of all managed repositories')
 	.action(async function spam_pull() {
-		await scm.run({ concurrency: 4, args: { git: ['pull', '--progress'] } });
+		await scm.run({ name: 'pull', operation: scm.pull, concurrency: 4 });
 	});
 
 spam.command('ls')

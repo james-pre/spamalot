@@ -1,20 +1,8 @@
-import { prettyDate } from 'ioium/node';
-import { execFile } from 'node:child_process';
+import { errorText, prettyDate } from 'ioium/node';
+import { Repository, type PushError } from 'libgit2.node';
 import { hostname } from 'node:os';
-import { promisify, styleText } from 'node:util';
-
-const execFileAsync = promisify(execFile);
-
-async function git(path: string, ...args: string[]): Promise<string> {
-	try {
-		const { stdout } = await execFileAsync('git', ['-C', path, ...args], { encoding: 'utf8' });
-		return stdout.trimEnd();
-	} catch (error: any) {
-		const lines: string[] = error.stderr?.trim().split('\n') ?? [];
-		const rejection = lines.find(line => line.startsWith(' ! '));
-		throw new Error(rejection?.trim() || lines.at(-1) || error.message);
-	}
-}
+import { styleText } from 'node:util';
+import { remoteCallbacks } from './remote.js';
 
 /** Remote WIP refs are mirrored locally under the same name. */
 const namespace = 'refs/wip/';
@@ -52,37 +40,52 @@ export function getState(status: Status): State {
 	return 'clean';
 }
 
-async function getRemote(path: string, branch?: string): Promise<string | undefined> {
-	if (branch) {
-		const upstream = await git(path, 'config', `branch.${branch}.remote`).catch(() => null);
-		if (upstream) return upstream;
-	}
-	const remotes = (await git(path, 'remote')).split('\n').filter(Boolean);
+function currentBranch(repository: Repository): string | undefined {
+	const head = repository.getReference('HEAD');
+	if (head?.type != 'symbolic' || !head.target.startsWith('refs/heads/')) return;
+	return head.target.slice('refs/heads/'.length);
+}
+
+function getRemote(repository: Repository, branch?: string): string | undefined {
+	const upstream = branch && repository.getConfig(`branch.${branch}.remote`);
+	if (upstream) return upstream;
+	const remotes = repository.remotes().flatMap(remote => remote.name ?? []);
 	return remotes.includes('origin') ? 'origin' : remotes[0];
 }
 
+function readRefs(repository: Repository): Ref[] {
+	return repository.references(namespace + '*').flatMap(ref => {
+		if (!ref.id) return [];
+		const commit = repository.getCommit(ref.id);
+		return {
+			branch: ref.name.slice(namespace.length),
+			commit: commit.id,
+			host: commit.summary.split(messagePrefix)[1],
+			date: commit.committer.time,
+		};
+	});
+}
+
 export async function getStatus(path: string): Promise<Status> {
-	const branch = (await git(path, 'symbolic-ref', '--short', '-q', 'HEAD').catch(() => null)) || undefined;
-	const remote = await getRemote(path, branch);
+	using repository = new Repository(path);
+	const branch = currentBranch(repository);
+	const remote = getRemote(repository, branch);
 
-	if (remote) await git(path, 'fetch', '--quiet', '--prune', '--no-tags', remote, `+${namespace}*:${namespace}*`);
+	if (remote)
+		await repository.fetch(remote, {
+			...remoteCallbacks(repository),
+			refspecs: [`+${namespace}*:${namespace}*`],
+			prune: true,
+			tags: 'none',
+		});
 
-	const refs: Ref[] = [];
-	const format = ['%(refname)', '%(objectname)', '%(contents:subject)', '%(committerdate:unix)'].join('%00');
-	for (const line of (await git(path, 'for-each-ref', '--format=' + format, namespace)).split('\n')) {
-		if (!line) continue;
-		const [refName, commit, subject, timestamp] = line.split('\0');
-		const host = subject.split(messagePrefix)[1];
-		refs.push({ branch: refName.slice(namespace.length), commit, host, date: new Date(parseInt(timestamp) * 1000) });
-	}
-
-	const changes = (await git(path, 'status', '--porcelain')).split('\n').filter(Boolean).length;
+	const refs = readRefs(repository);
 
 	return {
 		path,
 		branch,
 		remote,
-		changes,
+		changes: repository.status().length,
 		wip: refs.find(ref => ref.branch == branch),
 		others: refs.filter(ref => ref.branch != branch),
 	};
@@ -132,10 +135,26 @@ export function resolveAction(status: Status, action: Action, force: boolean = f
 }
 
 /**
- * @returns The top level of the git repository containing `path`, if any
+ * @returns The working directory of the git repository containing `path`, if any
  */
-export async function findRepo(path: string): Promise<string | null> {
-	return await git(path, 'rev-parse', '--show-toplevel').catch(() => null);
+export function findRepo(path: string): string | null {
+	const gitDirectory = Repository.discover(path);
+	if (!gitDirectory) return null;
+	using repository = new Repository(gitDirectory);
+	return repository.workdir?.replace(/\/$/, '') || null;
+}
+
+/**
+ * Pushes `refspec`, failing if the remote `ref` is not at `expected` or exists when `expected` is null.
+ */
+async function pushLeased(repository: Repository, remote: string, refspec: string, ref: string, expected: string | null): Promise<void> {
+	try {
+		await repository.push(remote, [refspec], { ...remoteCallbacks(repository), expect: { [ref]: expected } });
+	} catch (error) {
+		const rejections = (error as Partial<PushError>).rejections ?? [];
+		if (rejections.some(rejection => rejection.reason == 'stale info')) throw new Error('The remote WIP changed since it was checked');
+		throw error;
+	}
 }
 
 export interface PushOptions {
@@ -153,21 +172,22 @@ export async function push(status: Status, options: PushOptions = {}): Promise<s
 	if (!branch || !remote) throw new Error('Can not push without a branch and remote');
 	if (status.wip && !options.force) throw new Error('A WIP already exists on the remote');
 
-	const ref = namespace + branch;
-	const stashBefore = await git(path, 'rev-parse', '-q', '--verify', 'refs/stash').catch(() => null);
-	await git(path, 'stash', 'push', '--quiet', '--include-untracked', '--message', messagePrefix + hostname());
-	const commit = await git(path, 'rev-parse', '-q', '--verify', 'refs/stash').catch(() => null);
-	if (!commit || commit == stashBefore) throw new Error('No changes could be stashed');
+	using repository = new Repository(path);
+	const commit = repository.stash({ message: messagePrefix + hostname(), includeUntracked: true });
+	if (!commit) throw new Error('No changes could be stashed');
 
+	const ref = namespace + branch;
 	try {
-		await git(path, 'push', '--quiet', `--force-with-lease=${ref}:${status.wip?.commit ?? ''}`, remote, `${commit}:${ref}`);
+		await pushLeased(repository, remote, `+${commit}:${ref}`, ref, status.wip?.commit ?? null);
 	} catch (error) {
-		await git(path, 'stash', 'pop', '--quiet', '--index');
+		repository.popStash(0, { reinstateIndex: true });
 		throw error;
 	}
 
-	await git(path, 'update-ref', ref, commit);
-	await git(path, 'stash', options.keep ? 'pop' : 'drop', '--quiet', ...(options.keep ? ['--index'] : []));
+	repository.setReference(ref, commit);
+
+	if (options.keep) repository.popStash(0, { reinstateIndex: true });
+	else repository.dropStash(0);
 	return styleText('green', `pushed ${status.changes} change${status.changes == 1 ? '' : 's'}`);
 }
 
@@ -178,31 +198,28 @@ export async function pull(status: Status): Promise<string> {
 	const { path, branch, remote, wip } = status;
 	if (!branch || !remote || !wip) throw new Error('Can not pull without a branch, remote, and WIP');
 
-	const head = await git(path, 'rev-parse', 'HEAD');
-	const base = await git(path, 'rev-parse', wip.commit + '^1');
+	using repository = new Repository(path);
+	const head = repository.revparse('HEAD');
+	const base = repository.revparse(wip.commit + '^1');
 
 	let notes = '';
 	if (head != base) {
-		const isBehind = await git(path, 'merge-base', '--is-ancestor', head, base).then(
-			() => true,
-			() => false
-		);
-		if (isBehind) {
-			await git(path, 'merge', '--quiet', '--ff-only', base);
+		if (repository.isAncestor(head, base)) {
+			repository.merge(base, { fastForward: 'only' });
 			notes += ', fast-forwarded to ' + base.slice(0, 7);
 		} else notes += styleText('yellow', `, applied onto ${head.slice(0, 7)} instead of ${base.slice(0, 7)}`);
 	}
 
 	try {
-		await git(path, 'stash', 'apply', '--quiet', wip.commit);
+		repository.applyStash(wip.commit);
 	} catch (error) {
-		throw new Error(`Failed to apply WIP, it was left on the remote: ${error instanceof Error ? error.message : error}`);
+		throw new Error('Failed to apply WIP, it was left on the remote: ' + errorText(error));
 	}
 
 	try {
 		await drop(status, wip);
 	} catch (error) {
-		notes += styleText('yellow', `, but the remote WIP could not be removed: ${error instanceof Error ? error.message : error}`);
+		notes += styleText('yellow', ', but the remote WIP could not be removed: ' + errorText(error));
 	}
 
 	return styleText('green', 'pulled ' + formatRef(wip)) + notes;
@@ -214,7 +231,8 @@ export async function pull(status: Status): Promise<string> {
 export async function drop(status: Status, wip: Ref): Promise<void> {
 	if (!status.remote) throw new Error('Can not drop without a remote');
 
+	using repository = new Repository(status.path);
 	const ref = namespace + wip.branch;
-	await git(status.path, 'push', '--quiet', `--force-with-lease=${ref}:${wip.commit}`, status.remote, ':' + ref);
-	await git(status.path, 'update-ref', '-d', ref);
+	await pushLeased(repository, status.remote, ':' + ref, ref, wip.commit);
+	repository.deleteReference(ref);
 }

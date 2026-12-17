@@ -8,11 +8,11 @@ import { config, configManager } from '../config.js';
 import { LocalScope } from '../scope.js';
 import { prettyPath, resolvePaths } from '../scm/paths.js';
 import { formatSourceRepo, resolveSourceRepos, shortSourceRepoString } from '../scm/repo.js';
-import { run as runSCM } from '../scm/scm.js';
+import * as scm from '../scm/scm.js';
 import * as wip from '../scm/wip.js';
 import spam from './common.js';
 
-const scm = spam
+const scm_cli = spam
 	.command('scm')
 	.description('Source Control Management')
 	.option(
@@ -26,7 +26,8 @@ const scm = spam
 		4
 	);
 
-scm.command('info')
+scm_cli
+	.command('info')
 	.description('Show information about managed repositories')
 	.argument('<repos...>', 'Repo names or paths')
 	.action(async function spam_git_info(repos) {
@@ -37,21 +38,24 @@ scm.command('info')
 		}
 	});
 
-scm.command('pull')
-	.description('Pull changes from all managed repositories')
+scm_cli
+	.command('pull')
+	.description('Fetch and fast-forward the current branch of all managed repositories')
 	.action(async function spam_pull() {
 		const { concurrency } = this.optsWithGlobals();
-		await runSCM({ concurrency, args: { git: ['pull', '--progress'] } });
+		await scm.run({ name: 'pull', operation: scm.pull, concurrency });
 	});
 
-scm.command('fetch')
+scm_cli
+	.command('fetch')
 	.description('Fetch changes from all managed repositories')
 	.action(async function spam_git_fetch() {
 		const { concurrency } = this.optsWithGlobals();
-		await runSCM({ concurrency, args: { git: ['fetch', '--all', '--progress'] } });
+		await scm.run({ name: 'fetch', operation: scm.fetch, concurrency });
 	});
 
-scm.command('add')
+scm_cli
+	.command('add')
 	.argument('<paths...>', 'Paths to add')
 	.option('-r, --recursive', 'Recursively add directories')
 	.description('Add repositories')
@@ -82,14 +86,16 @@ scm.command('add')
 		configManager.update({ repos: config.repos });
 	});
 
-scm.command('list')
+scm_cli
+	.command('list')
 	.alias('ls')
 	.description('List all managed repositories')
 	.action(() => {
 		for (const repo of config.repos) console.log(...shortSourceRepoString(repo));
 	});
 
-scm.command('remove')
+scm_cli
+	.command('remove')
 	.alias('rm')
 	.option('-m, --missing', 'Remove repositories that no longer exist locally')
 	.option('-r, --recursive', 'Recursively remove directories')
@@ -114,7 +120,7 @@ scm.command('remove')
 		configManager.update({ repos: config.repos });
 	});
 
-const wip_cli = scm.command('wip').description('Hand off uncommitted changes between devices using WIP refs');
+const wip_cli = scm_cli.command('wip').description('Hand off uncommitted changes between devices using WIP refs');
 
 wip_cli
 	.command('list')
@@ -140,7 +146,7 @@ wip_cli
 	.description('Remove the remote WIP ref of the current git repository without applying it')
 	.argument('[branch]', 'Branch of the WIP to drop, defaults to the current branch')
 	.action(async function spam_scm_wip_drop(branch?: string) {
-		const path = await wip.findRepo(process.cwd());
+		const path = wip.findRepo(process.cwd());
 		if (!path) io.exit('Not in a git repository.');
 
 		const status = await wip.getStatus(path);
@@ -239,7 +245,7 @@ for (const [action, description] of Object.entries(wipDescriptions) as [wip.Acti
 
 	command.action(async function spam_scm_wip() {
 		const options = this.optsWithGlobals() as wip.PushOptions & { all?: boolean; concurrency: number };
-		const path = options.all ? null : await wip.findRepo(process.cwd());
+		const path = options.all ? null : wip.findRepo(process.cwd());
 		if (!path) return await wipAll(action, options);
 		await wipRepo(path, action, options);
 	});
